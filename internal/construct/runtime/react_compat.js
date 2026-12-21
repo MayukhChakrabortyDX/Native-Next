@@ -1,0 +1,1459 @@
+// Native Next — Zero-VDOM React Compat Layer (@native-next/react-compat)
+// Aliased transparently for `react`, `react-dom`, and `react-dom/client`
+// so third-party npm packages (e.g. lucide-react, icon/UI helpers) work out of the box.
+// Returns real DOM Nodes directly (with SVG namespace support) — zero Fiber, zero VDOM.
+// Completely tree-shaken away (0 bytes) if no imported package references React.
+
+import { toNodes, pushCtx, popCtx, snapCtx, runCtx, onCleanup, applyDocAttrs } from "@native-next/runtime";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const UNITLESS_STYLES = /^(opacity|zIndex|fontWeight|lineHeight|flex|flexGrow|flexShrink|order|scale|columnCount|fillOpacity|strokeOpacity|zoom)$/;
+const SVG_TAGS = new Set([
+  "svg", "path", "circle", "rect", "line", "polyline", "polygon",
+  "ellipse", "g", "defs", "clipPath", "mask", "linearGradient",
+  "radialGradient", "stop", "use", "symbol", "text", "tspan", "pattern",
+  "filter", "feGaussianBlur", "feDisplacementMap", "feColorMatrix",
+  "feBlend", "feComposite", "feMerge", "feMergeNode", "feOffset",
+  "feFlood", "foreignObject", "title", "desc", "image",
+]);
+
+// Callable Fragment function: works both as `createElement(Fragment, ...)` sentinel
+// and when compiled Native Next code invokes `<Fragment key={...}>` directly as `Fragment(props)`.
+export function Fragment(props) {
+  return props && props.children !== undefined ? props.children : null;
+}
+
+let _idCounter = 0;
+let _currentInst = null;
+let _renderOwner = null;
+
+function _evalChildren(inst, out) {
+  inst._prevChildren = inst._children || [];
+  for (let i = 0; i < inst._prevChildren.length; i++) {
+    if (inst._prevChildren[i]) inst._prevChildren[i]._reused = false;
+  }
+  inst._children = [];
+  inst._childCursor = 0;
+  const prevOwner = _renderOwner;
+  _renderOwner = inst;
+  try {
+    return toNodes(out);
+  } finally {
+    _renderOwner = prevOwner;
+    const prev = inst._prevChildren;
+    if (prev && prev.length) {
+      for (let i = 0; i < prev.length; i++) {
+        const c = prev[i];
+        if (c && !c._reused && c.anchor && typeof c.anchor.__nnDispose === "function") {
+          c.anchor.__nnDispose();
+        }
+      }
+    }
+    inst._prevChildren = null;
+  }
+}
+
+function _depsChanged(prev, next) {
+  if (!prev || !next || prev.length !== next.length) return true;
+  for (let i = 0; i < prev.length; i++) {
+    if (!Object.is(prev[i], next[i])) return true;
+  }
+  return false;
+}
+
+function _collectLiveNodes(nodes, parent, owner, seen = new Set(), out = []) {
+  if (!nodes) return out;
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (!n) continue;
+    const childInst = n.__nnInst;
+    if (childInst && childInst !== owner && n === childInst.anchor) {
+      _collectLiveNodes(childInst.nodes, parent, childInst, seen, out);
+    }
+    if ((!parent || n.parentNode === parent) && !seen.has(n)) {
+      seen.add(n);
+      out.push(n);
+    }
+  }
+  return out;
+}
+
+function _disposeNodes(nodes) {
+  if (!nodes) return;
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (n && typeof n.__nnDispose === "function") n.__nnDispose();
+    if (n && n.parentNode) n.remove();
+  }
+}
+
+function _flushEffects(inst) {
+  if (inst.disposed || inst.pendingEffects.length === 0) return;
+  const list = inst.pendingEffects.splice(0, inst.pendingEffects.length);
+  for (let i = 0; i < list.length; i++) {
+    const h = list[i];
+    if (typeof h.cleanup === "function") {
+      try { h.cleanup(); } catch {}
+      h.cleanup = null;
+    }
+    try {
+      const cl = h.fn();
+      if (typeof cl === "function") h.cleanup = cl;
+    } catch (err) {
+      console.error("[native-next] compat effect error:", err);
+    }
+  }
+}
+
+let _rerenderBurst = 0;
+let _burstResetScheduled = false;
+const MAX_RERENDER_BURST = 50;
+
+let _suppressRefs = 0;
+
+function _attachRefs(node) {
+  if (!node) return;
+  if (node.__nnRef) {
+    const r = node.__nnRef;
+    if (typeof r === "function") r(node);
+    else if (typeof r === "object") r.current = node;
+  }
+  if (node.childNodes) {
+    for (let i = 0; i < node.childNodes.length; i++) _attachRefs(node.childNodes[i]);
+  }
+}
+
+function _tagOwner(nodes, inst) {
+  if (!nodes) return;
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (n && n !== inst.anchor) n.__nnOwnerInst = inst;
+  }
+}
+
+function _transferOwnership(oldNode, newNode) {
+  const oldOwner = oldNode.__nnOwnerInst;
+  const newOwner = newNode.__nnOwnerInst;
+  if (oldOwner && oldOwner !== newOwner && oldOwner.nodes) {
+    const oi = oldOwner.nodes.indexOf(oldNode);
+    if (oi !== -1) oldOwner.nodes[oi] = null;
+  }
+  if (newOwner && newOwner.nodes) {
+    const ni = newOwner.nodes.indexOf(newNode);
+    if (ni !== -1) newOwner.nodes[ni] = oldNode;
+    oldNode.__nnOwnerInst = newOwner;
+  }
+}
+
+function _morphNode(oldNode, newNode) {
+  if (oldNode === newNode) return oldNode;
+  if (!oldNode || !newNode || oldNode.nodeType !== newNode.nodeType) return null;
+  if (oldNode.nodeType === 3) {
+    if (oldNode.data !== newNode.data) oldNode.data = newNode.data;
+    _transferOwnership(oldNode, newNode);
+    return oldNode;
+  }
+  if (oldNode.nodeType === 8) {
+    // Keep existing reused component anchor in place without disposing it.
+    if (newNode.__nnReuseOf === oldNode) return oldNode;
+    // Comment anchors (nested compat instances / portals): replace if different instance
+    return null;
+  }
+  if (oldNode.nodeType !== 1 || oldNode.tagName !== newNode.tagName || oldNode.namespaceURI !== newNode.namespaceURI) {
+    return null;
+  }
+  _transferOwnership(oldNode, newNode);
+  // Sync attributes in-place
+  const oldAttrs = oldNode.attributes;
+  const newAttrs = newNode.attributes;
+  for (let i = oldAttrs.length - 1; i >= 0; i--) {
+    const name = oldAttrs[i].name;
+    if (!newNode.hasAttribute(name)) oldNode.removeAttribute(name);
+  }
+  for (let i = 0; i < newAttrs.length; i++) {
+    const a = newAttrs[i];
+    if (oldNode.getAttribute(a.name) !== a.value) oldNode.setAttribute(a.name, a.value);
+  }
+  // Sync DOM properties (value, checked, selected, disabled)
+  if ("value" in oldNode && "value" in newNode && oldNode.value !== newNode.value) {
+    oldNode.value = newNode.value;
+  }
+  if ("checked" in oldNode && "checked" in newNode && oldNode.checked !== newNode.checked) {
+    oldNode.checked = newNode.checked;
+  }
+  if ("selected" in oldNode && "selected" in newNode && oldNode.selected !== newNode.selected) {
+    oldNode.selected = newNode.selected;
+  }
+  // Sync indirected event handlers in-place (zero listener churn)
+  const oldEvs = oldNode.__nnEvs;
+  const newEvs = newNode.__nnEvs;
+  if (oldEvs) {
+    for (const ev in oldEvs) {
+      if (!newEvs || !(ev in newEvs)) oldEvs[ev] = null;
+    }
+  }
+  if (newEvs) {
+    if (!oldNode.__nnEvs) oldNode.__nnEvs = Object.create(null);
+    for (const evKey in newEvs) {
+      if (!(evKey in oldNode.__nnEvs)) {
+        const isCap = evKey.endsWith(":capture");
+        const domEv = isCap ? evKey.slice(0, -8) : evKey;
+        oldNode.addEventListener(domEv, (e) => {
+          const fn = oldNode.__nnEvs && oldNode.__nnEvs[evKey];
+          if (typeof fn === "function") fn(e);
+        }, isCap);
+      }
+      oldNode.__nnEvs[evKey] = newEvs[evKey];
+    }
+  }
+  // Keep ref object current if it's a ref object (never re-invoke callback refs on reused DOM nodes)
+  if (newNode.__nnRef && typeof newNode.__nnRef === "object") {
+    newNode.__nnRef.current = oldNode;
+    oldNode.__nnRef = newNode.__nnRef;
+  }
+  // Morph children in-place using boundary-preserving reconciliation
+  _reconcileNodes(oldNode, Array.from(oldNode.childNodes), Array.from(newNode.childNodes), null);
+  return oldNode;
+}
+
+function _reconcileNodes(parent, prevNodes, nextNodes, anchor) {
+  const prev = prevNodes || [];
+  const rawNext = nextNodes || [];
+  const resolvedNext = new Array(rawNext.length);
+  const nextSet = new Set();
+  for (let i = 0; i < rawNext.length; i++) {
+    const n = rawNext[i] && rawNext[i].__nnReuseOf ? rawNext[i].__nnReuseOf : rawNext[i];
+    resolvedNext[i] = n;
+    if (n) nextSet.add(n);
+  }
+  const prevSet = new Set(prev);
+
+  // Phase 1: Match each desired node against either its exact reused node or an available
+  // morphable previous node (never stealing a node owned by a different reused component).
+  const finalNodes = [];
+  const newlyInserted = [];
+  const usedPrev = new Set();
+  let prevCursor = 0;
+
+  for (let i = 0; i < resolvedNext.length; i++) {
+    const nk = resolvedNext[i];
+    if (!nk) continue;
+    if (prevSet.has(nk)) {
+      usedPrev.add(nk);
+      finalNodes.push(nk);
+      continue;
+    }
+    let patched = null;
+    if (nk.nodeType === 1 || nk.nodeType === 3) {
+      // Find next unused, non-reused-anchor previous node that is compatible for in-place morphing.
+      for (let j = prevCursor; j < prev.length; j++) {
+        const pk = prev[j];
+        if (!pk || usedPrev.has(pk) || nextSet.has(pk)) continue;
+        if (pk.__nnInst && pk.__nnInst._reused) continue;
+        if (pk.__nnOwnerInst && pk.__nnOwnerInst._reused && pk.__nnOwnerInst !== nk.__nnOwnerInst) continue;
+        if (pk.nodeType === nk.nodeType && (pk.nodeType === 3 || (pk.tagName === nk.tagName && pk.namespaceURI === nk.namespaceURI))) {
+          patched = _morphNode(pk, nk);
+          if (patched) {
+            usedPrev.add(pk);
+            if (j === prevCursor) prevCursor = j + 1;
+            break;
+          }
+        }
+      }
+    }
+    if (patched) {
+      finalNodes.push(patched);
+    } else {
+      finalNodes.push(nk);
+      newlyInserted.push(nk);
+    }
+  }
+
+  // Phase 2: Dispose and remove obsolete previous nodes not kept in finalNodes.
+  const finalSet = new Set(finalNodes);
+  for (let i = prev.length - 1; i >= 0; i--) {
+    const pk = prev[i];
+    if (!pk || finalSet.has(pk)) continue;
+    if (pk.__nnInst && pk.__nnInst._reused) continue;
+    if (typeof pk.__nnDispose === "function") pk.__nnDispose();
+    if (pk.parentNode === parent) pk.remove();
+  }
+
+  // Phase 3: Position finalNodes in exact order back-to-front before `anchor`.
+  // Walking back-to-front guarantees `refNode` is always either `null` or a child of `parent`,
+  // preventing NotFoundError on insertBefore and preventing comment boundary interleaving.
+  let refNode = anchor && anchor.parentNode === parent ? anchor : null;
+  for (let i = finalNodes.length - 1; i >= 0; i--) {
+    const n = finalNodes[i];
+    if (n.parentNode !== parent || n.nextSibling !== refNode) {
+      parent.insertBefore(n, refNode);
+    }
+    refNode = n;
+  }
+
+  // Phase 4: Attach refs only on newly-inserted DOM nodes.
+  for (let i = 0; i < newlyInserted.length; i++) {
+    _attachRefs(newlyInserted[i]);
+  }
+  return finalNodes;
+}
+
+const MAX_GLOBAL_BURST = 500;
+
+function _scheduleRerender(inst) {
+  if (inst.disposed || inst.scheduled) return;
+  if (!_burstResetScheduled) {
+    _burstResetScheduled = true;
+    setTimeout(() => { _rerenderBurst = 0; _burstResetScheduled = false; }, 0);
+  }
+  if (++_rerenderBurst > MAX_GLOBAL_BURST) {
+    if (_rerenderBurst === MAX_GLOBAL_BURST + 1) {
+      console.error("[native-next] Global re-render burst limit exceeded; halting loop.", inst.name || "");
+    }
+    return;
+  }
+  if (!inst._burstReset) {
+    inst._burstReset = true;
+    setTimeout(() => { inst._burst = 0; inst._burstReset = false; }, 0);
+  }
+  inst._burst = (inst._burst || 0) + 1;
+  if (inst._burst > MAX_RERENDER_BURST) {
+    if (inst._burst === MAX_RERENDER_BURST + 1) {
+      console.error("[native-next] Maximum update depth exceeded; halting re-render loop.", inst.name || "");
+    }
+    return;
+  }
+  inst.scheduled = true;
+  queueMicrotask(() => {
+    inst.scheduled = false;
+    if (inst.disposed || !inst.anchor || !inst.anchor.parentNode) return;
+    runCtx(inst.ctxSnap, () => {
+      const prevNodes = inst.nodes;
+      const prevInst = _currentInst;
+      _currentInst = inst;
+      inst.idx = 0;
+      let out;
+      try {
+        out = inst.invoke();
+      } catch (err) {
+        console.error("[native-next] compat rerender error:", err);
+        return;
+      } finally {
+        _currentInst = prevInst;
+      }
+      _suppressRefs++;
+      let nextNodes;
+      try {
+        nextNodes = _evalChildren(inst, out);
+      } finally {
+        _suppressRefs--;
+      }
+      const parent = inst.anchor.parentNode;
+      if (parent) {
+        const livePrev = _collectLiveNodes(prevNodes, parent, inst);
+        inst.nodes = _reconcileNodes(parent, livePrev, nextNodes, inst.anchor);
+        _tagOwner(inst.nodes, inst);
+      }
+      _flushEffects(inst);
+      if (inst.classInst) {
+        const prevP = inst.classPrevProps;
+        const prevS = inst.classPrevState;
+        inst.classPrevProps = inst.classInst.props;
+        inst.classPrevState = inst.classInst.state;
+        if (typeof inst.classInst.componentDidUpdate === "function") {
+          try { inst.classInst.componentDidUpdate(prevP, prevS); } catch (err) { console.error("[native-next] componentDidUpdate error:", err); }
+        }
+        if (inst.classCallbacks && inst.classCallbacks.length > 0) {
+          const cbs = inst.classCallbacks.splice(0, inst.classCallbacks.length);
+          for (let i = 0; i < cbs.length; i++) {
+            try { cbs[i](); } catch {}
+          }
+        }
+      }
+    });
+  });
+}
+
+function applyProp(el, key, val, isSVG) {
+  if (key === "children" || key === "key" || key === "ref") return;
+  if (key === "className") {
+    if (val == null || val === false) el.removeAttribute("class");
+    else el.setAttribute("class", String(val));
+    return;
+  }
+  if (key === "htmlFor") {
+    if (val == null || val === false) el.removeAttribute("for");
+    else el.setAttribute("for", String(val));
+    return;
+  }
+  if (key === "dangerouslySetInnerHTML" && val && val.__html != null) {
+    el.innerHTML = String(val.__html);
+    return;
+  }
+  if (key === "style") {
+    if (typeof val === "string") el.setAttribute("style", val);
+    else if (val && typeof val === "object") {
+      for (const sk in val) {
+        const sv = val[sk];
+        if (sv == null) el.style.removeProperty(sk);
+        else if (sk.startsWith("--")) el.style.setProperty(sk, String(sv));
+        else el.style[sk] = (typeof sv === "number" && sv !== 0 && !UNITLESS_STYLES.test(sk)) ? sv + "px" : String(sv);
+      }
+    }
+    return;
+  }
+  if (key.startsWith("on") && typeof val === "function") {
+    let rawName = key.slice(2);
+    let isCap = false;
+    if (rawName.endsWith("Capture") && rawName.length > 7) {
+      isCap = true;
+      rawName = rawName.slice(0, -7);
+    }
+    const rawEv = rawName.toLowerCase();
+    const isNativeChange = el.tagName === "SELECT" || (el.tagName === "INPUT" && (el.type === "checkbox" || el.type === "radio" || el.type === "file"));
+    const ev = rawEv === "change" ? (isNativeChange ? "change" : "input") : rawEv === "doubleclick" ? "dblclick" : rawEv;
+    const evKey = isCap ? ev + ":capture" : ev;
+    if (!el.__nnEvs) el.__nnEvs = Object.create(null);
+    if (!(evKey in el.__nnEvs)) {
+      el.addEventListener(ev, (e) => {
+        const fn = el.__nnEvs && el.__nnEvs[evKey];
+        if (typeof fn === "function") fn(e);
+      }, isCap);
+    }
+    el.__nnEvs[evKey] = val;
+    return;
+  }
+  if (!isSVG && (key === "value" || key === "checked" || key === "selected")) {
+    el[key] = val == null ? "" : val;
+    return;
+  }
+  if (val == null || val === false) {
+    el.removeAttribute(key);
+  } else {
+    // Normalize camelCase SVG props (e.g. strokeWidth -> stroke-width)
+    const attrName = isSVG && key !== "viewBox" && key !== "preserveAspectRatio"
+      ? key.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase())
+      : key;
+    el.setAttribute(attrName, val === true ? "" : String(val));
+  }
+}
+
+export function createElement(type, props, ...rest) {
+  const p = props ? { ...props } : {};
+  const children = rest.length > 0 ? (rest.length === 1 ? rest[0] : rest) : p.children;
+  if (rest.length > 0) p.children = children;
+
+  if (type === Fragment || type == null) {
+    return {
+      $$nn: true,
+      type: Fragment,
+      props: p,
+      __nnRender() {
+        return toNodes(children);
+      },
+    };
+  }
+
+  if (typeof type === "function" || (typeof type === "object" && type.__nnForwardRef)) {
+    return {
+      $$nn: true,
+      type,
+      props: p,
+      __nnRender() {
+        let callProps = p;
+        const isClass = Boolean(type.prototype && type.prototype.isReactComponent);
+        let classInst = null;
+        const invoke = () => {
+          if (isClass) {
+            if (!classInst) {
+              classInst = new type(callProps);
+              classInst._nnInst = inst;
+            } else {
+              classInst.props = callProps;
+            }
+            return classInst.render();
+          }
+          if (type.__nnForwardRef) return type.__nnForwardRef(callProps, callProps.ref || null);
+          return type(callProps);
+        };
+        // Context.Provider, Suspense, and Fragment don't use component hooks; run directly.
+        if (type === Suspense || type === Fragment || (type && type._isContextProvider)) {
+          return invoke();
+        }
+
+        // Reuse existing child component instance across parent re-renders (preserving hooks,
+        // state, refs, and mount effects) when (type, key, position) matches.
+        const parentOwner = _renderOwner;
+        const elemKey = p.key !== undefined ? p.key : null;
+        let reused = null;
+        if (parentOwner && parentOwner._prevChildren && parentOwner._prevChildren.length > 0) {
+          const prevList = parentOwner._prevChildren;
+          if (elemKey !== null) {
+            for (let i = 0; i < prevList.length; i++) {
+              const cand = prevList[i];
+              if (cand && !cand._reused && !cand.disposed && cand.type === type && cand.key === elemKey) {
+                reused = cand;
+                break;
+              }
+            }
+          } else {
+            for (let i = 0; i < prevList.length; i++) {
+              const cand = prevList[i];
+              if (cand && !cand._reused && !cand.disposed && cand.type === type && cand.key === null) {
+                reused = cand;
+                break;
+              }
+            }
+          }
+        }
+        if (reused) {
+          reused._reused = true;
+          parentOwner._children.push(reused);
+          parentOwner._childCursor++;
+          reused.setProps(callProps);
+          reused.ctxSnap = snapCtx();
+          const prevInst = _currentInst;
+          _currentInst = reused;
+          reused.idx = 0;
+          let out;
+          try {
+            out = reused.invoke();
+          } finally {
+            _currentInst = prevInst;
+          }
+          _suppressRefs++;
+          let nextNodes;
+          try {
+            nextNodes = _evalChildren(reused, out);
+          } finally {
+            _suppressRefs--;
+          }
+          // Never return the live `reused.anchor` directly into a newly-built parent element
+          // (appending it to `newEl` would steal it out of `oldEl` before `_morphNode` runs).
+          // Instead return a lightweight marker carrying `__nnReuseOf = reused.anchor` so
+          // `_morphNode` preserves `reused.anchor` in-place and `_transferOwnership` updates `reused.nodes`.
+          reused.nodes = nextNodes;
+          _tagOwner(nextNodes, reused);
+          if (reused.pendingEffects.length > 0) {
+            queueMicrotask(() => _flushEffects(reused));
+          }
+          const keepMarker = document.createComment("");
+          keepMarker.__nnReuseOf = reused.anchor;
+          return [...nextNodes, keepMarker];
+        }
+
+        const inst = {
+          name: (type && (type.displayName || type.name)) || "",
+          type,
+          key: elemKey,
+          _reused: false,
+          _children: [],
+          _prevChildren: null,
+          _childCursor: 0,
+          hooks: [],
+          idx: 0,
+          pendingEffects: [],
+          unsubs: [],
+          ctxSubs: null,
+          classInst: null,
+          classPrevProps: callProps,
+          classPrevState: null,
+          anchor: document.createComment(""),
+          nodes: [],
+          ctxSnap: snapCtx(),
+          scheduled: false,
+          disposed: false,
+          setProps(np) { callProps = np; },
+          invoke,
+        };
+        inst.anchor.__nnInst = inst;
+        inst.anchor.__nnUpdateProps = (nextProps) => {
+          callProps = nextProps ? { ...nextProps } : {};
+          _scheduleRerender(inst);
+        };
+        inst.anchor.__nnDispose = () => {
+          if (inst.disposed) return;
+          inst.disposed = true;
+          if (inst.classInst && typeof inst.classInst.componentWillUnmount === "function") {
+            try { inst.classInst.componentWillUnmount(); } catch {}
+          }
+          if (inst._children && inst._children.length) {
+            for (let i = 0; i < inst._children.length; i++) {
+              const ch = inst._children[i];
+              if (ch && ch.anchor && typeof ch.anchor.__nnDispose === "function") ch.anchor.__nnDispose();
+            }
+            inst._children.length = 0;
+          }
+          for (let i = 0; i < inst.unsubs.length; i++) {
+            try { inst.unsubs[i](); } catch {}
+          }
+          inst.unsubs.length = 0;
+          for (let i = 0; i < inst.hooks.length; i++) {
+            const h = inst.hooks[i];
+            if (h && typeof h.cleanup === "function") {
+              try { h.cleanup(); } catch {}
+            }
+          }
+          _disposeNodes(_collectLiveNodes(inst.nodes, inst.anchor ? inst.anchor.parentNode : null, inst));
+          inst.nodes = [];
+        };
+        onCleanup(inst.anchor.__nnDispose);
+
+        const renderWithBoundary = () => {
+          const prevInst = _currentInst;
+          _currentInst = inst;
+          inst.idx = 0;
+          let out;
+          try {
+            out = invoke();
+            if (classInst) {
+              inst.classInst = classInst;
+              inst.classPrevState = classInst.state;
+            }
+            return _evalChildren(inst, out);
+          } catch (err) {
+            // Inline React ErrorBoundary support (getDerivedStateFromError / componentDidCatch)
+            const isThenable = err && typeof err.then === "function";
+            if (!isThenable && isClass && classInst && (typeof type.getDerivedStateFromError === "function" || typeof classInst.componentDidCatch === "function")) {
+              if (typeof type.getDerivedStateFromError === "function") {
+                const derived = type.getDerivedStateFromError(err);
+                if (derived && typeof derived === "object") {
+                  classInst.state = { ...(classInst.state || {}), ...derived };
+                }
+              }
+              if (typeof classInst.componentDidCatch === "function") {
+                try { classInst.componentDidCatch(err, { componentStack: "" }); } catch {}
+              }
+              return _evalChildren(inst, classInst.render());
+            }
+            throw err;
+          } finally {
+            _currentInst = prevInst;
+          }
+        };
+
+        // Fast path: non-class component with no hooks & no context subscriptions skips reactive anchor.
+        if (!isClass) {
+          const prevInst = _currentInst;
+          _currentInst = inst;
+          let out;
+          try {
+            out = invoke();
+          } finally {
+            _currentInst = prevInst;
+          }
+          if (inst.hooks.length === 0 && !inst.ctxSubs) {
+            return out;
+          }
+          if (parentOwner) {
+            parentOwner._children.push(inst);
+            parentOwner._childCursor++;
+          }
+          const nodes = _evalChildren(inst, out);
+          inst.nodes = nodes;
+          _tagOwner(nodes, inst);
+          if (inst.pendingEffects.length > 0) {
+            queueMicrotask(() => _flushEffects(inst));
+          }
+          return [...nodes, inst.anchor];
+        }
+
+        if (parentOwner) {
+          parentOwner._children.push(inst);
+          parentOwner._childCursor++;
+        }
+        const nodes = renderWithBoundary();
+        inst.nodes = nodes;
+        _tagOwner(nodes, inst);
+        if (classInst && typeof classInst.componentDidMount === "function") {
+          queueMicrotask(() => {
+            if (!inst.disposed) {
+              try { classInst.componentDidMount(); } catch (err) { console.error("[native-next] componentDidMount error:", err); }
+            }
+          });
+        }
+        return [inst.start, ...nodes, inst.anchor];
+      },
+    };
+  }
+
+  if (typeof type === "string") {
+    return {
+      $$nn: true,
+      type,
+      props: p,
+      __nnRender() {
+        if (type === "html") {
+          applyDocAttrs(p, null);
+          const frag = document.createDocumentFragment();
+          const nodes = toNodes(children);
+          for (let i = 0; i < nodes.length; i++) frag.appendChild(nodes[i]);
+          return frag;
+        }
+        if (type === "body") {
+          applyDocAttrs(null, p);
+          const frag = document.createDocumentFragment();
+          const nodes = toNodes(children);
+          for (let i = 0; i < nodes.length; i++) frag.appendChild(nodes[i]);
+          return frag;
+        }
+        const isSVG = SVG_TAGS.has(type);
+        const el = isSVG ? document.createElementNS(SVG_NS, type) : document.createElement(type);
+        for (const k in p) applyProp(el, k, p[k], isSVG);
+        // Per React DOM spec, never mount live DOM children (e.g. `<style>`) inside
+        // `<noscript>` when executing in a JS-enabled browser environment.
+        if (type !== "noscript") {
+          const nodes = toNodes(children);
+          for (let i = 0; i < nodes.length; i++) el.appendChild(nodes[i]);
+        }
+        if (p.ref) {
+          el.__nnRef = p.ref;
+          if (_suppressRefs === 0) {
+            if (typeof p.ref === "function") p.ref(el);
+            else if (typeof p.ref === "object") p.ref.current = el;
+          }
+        }
+        return el;
+      },
+    };
+  }
+
+  return document.createTextNode("");
+}
+
+export function cloneElement(el, props, ...rest) {
+  if (el && el.$$nn && !el.type && typeof el.__nnRender === "function") {
+    el = el.__nnRender();
+  }
+  if (el && el.$$nn) {
+    const nextProps = { ...(el.props || {}), ...(props || {}) };
+    if (rest.length > 0) nextProps.children = rest.length === 1 ? rest[0] : rest;
+    return createElement(el.type, nextProps);
+  }
+  if (!(el instanceof Element)) return el;
+  const clone = el.cloneNode(true);
+  const isSVG = clone.namespaceURI === SVG_NS;
+  if (props) {
+    for (const k in props) applyProp(clone, k, props[k], isSVG);
+    if (typeof props.ref === "function") props.ref(clone);
+    else if (props.ref && typeof props.ref === "object") props.ref.current = clone;
+  }
+  if (rest.length > 0) {
+    const nodes = toNodes(rest);
+    clone.replaceChildren(...nodes);
+  }
+  return clone;
+}
+
+export function isValidElement(x) {
+  if (x instanceof Element) {
+    if (x.props === undefined) x.props = {};
+    return true;
+  }
+  if (x && x.$$nn && !x.type && typeof x.__nnRender === "function") {
+    if (x.props === undefined) x.props = {};
+    return true;
+  }
+  return Boolean(x && x.$$nn && x.type !== undefined && x.props !== undefined);
+}
+
+function flattenChildren(c, out = []) {
+  if (c == null || typeof c === "boolean") return out;
+  if (Array.isArray(c)) {
+    for (let i = 0; i < c.length; i++) flattenChildren(c[i], out);
+    return out;
+  }
+  // Unwrap wrapper-only lazy children descriptors (no .type) so Children.only sees the inner element.
+  if (c && c.$$nn && !c.type && typeof c.__nnRender === "function") {
+    return flattenChildren(c.__nnRender(), out);
+  }
+  // Ensure real DOM Elements passed from compiled Native Next components into Radix Slot/Presence
+  // have a `.props` object so `Object.getOwnPropertyDescriptor(el.props, "ref")` never throws.
+  if (c instanceof Element && c.props === undefined) {
+    c.props = {};
+  }
+  // Preserve { $$nn: true, type, props } elements intact so Radix/UI libs can inspect child.props & ref.
+  out.push(c);
+  return out;
+}
+
+export const Children = {
+  toArray: (c) => flattenChildren(c),
+  map: (c, fn) => flattenChildren(c).map(fn),
+  forEach: (c, fn) => flattenChildren(c).forEach(fn),
+  count: (c) => flattenChildren(c).length,
+  only: (c) => {
+    const arr = flattenChildren(c);
+    if (arr.length !== 1) throw new Error("React.Children.only expected a single child");
+    return arr[0];
+  },
+};
+
+export function forwardRef(render) {
+  const wrapper = (props) => render(props, props?.ref || null);
+  wrapper.__nnForwardRef = render;
+  return wrapper;
+}
+
+export function memo(comp) {
+  return comp;
+}
+
+export function createContext(defaultValue) {
+  // Callable function object supports both `<Ctx.Provider value={v}>` and React 19 `<Ctx value={v}>`.
+  const ctx = function ContextProvider(props) {
+    return ctx.Provider(props);
+  };
+  ctx._value = defaultValue;
+  ctx._subsByOwner = new WeakMap();
+  ctx._lastValByOwner = new WeakMap();
+  ctx._ownerStack = [];
+  ctx.Provider = (props) => {
+    const nextVal = props ? props.value : undefined;
+    const owner = _currentInst || _renderOwner || null;
+    let existingSubs = null;
+    if (owner) {
+      const hadLast = ctx._lastValByOwner.has(owner);
+      const prevProvided = ctx._lastValByOwner.get(owner);
+      ctx._lastValByOwner.set(owner, nextVal);
+      if (hadLast && !Object.is(nextVal, prevProvided)) {
+        const ownerSubs = ctx._subsByOwner.get(owner);
+        if (ownerSubs && ownerSubs.size > 0) {
+          existingSubs = Array.from(ownerSubs);
+        }
+      }
+    }
+    const hadPrev = ctx._nnDepth > 0;
+    ctx._nnDepth = (ctx._nnDepth || 0) + 1;
+    ctx._ownerStack.push(owner);
+    const prev = pushCtx(ctx, nextVal);
+    try {
+      const nodes = toNodes(props ? props.children : null);
+      if (existingSubs) {
+        for (let i = 0; i < existingSubs.length; i++) {
+          const sub = existingSubs[i];
+          if (sub !== _currentInst && !sub.disposed) {
+            const hadVal = sub.ctxSnap ? sub.ctxSnap.get(ctx) : undefined;
+            if (!Object.is(hadVal, nextVal)) {
+              if (sub.ctxSnap) sub.ctxSnap.set(ctx, nextVal);
+              _scheduleRerender(sub);
+            }
+          }
+        }
+      }
+      return nodes.length === 1 ? nodes[0] : nodes;
+    } finally {
+      ctx._ownerStack.pop();
+      ctx._nnDepth--;
+      popCtx(ctx, prev, hadPrev);
+    }
+  };
+  ctx._isContextProvider = true;
+  ctx.Provider._isContextProvider = true;
+  ctx.Consumer = (props) => (typeof props.children === "function" ? props.children(ctx._value) : null);
+  return ctx;
+}
+
+function _subscribeContext(ctx) {
+  const inst = _currentInst;
+  if (!inst || !ctx || !ctx._subsByOwner || !ctx._ownerStack || ctx._ownerStack.length === 0) return;
+  const owner = ctx._ownerStack[ctx._ownerStack.length - 1];
+  if (!owner || owner === inst) return;
+  inst.ctxSubs = true;
+  let ownerSubs = ctx._subsByOwner.get(owner);
+  if (!ownerSubs) {
+    ownerSubs = new Set();
+    ctx._subsByOwner.set(owner, ownerSubs);
+  }
+  if (!ownerSubs.has(inst)) {
+    ownerSubs.add(inst);
+    inst.unsubs.push(() => ownerSubs.delete(inst));
+  }
+}
+
+export function useContext(ctx) {
+  _subscribeContext(ctx);
+  return ctx ? ctx._value : undefined;
+}
+
+// React 19 use(resource): reads a Context directly (with reactive subscription),
+// or suspends via thrown thenable until settled.
+export function use(resource) {
+  if (resource && (typeof resource === "object" || typeof resource === "function") && "_value" in resource) {
+    _subscribeContext(resource);
+    return resource._value;
+  }
+  if (resource && typeof resource.then === "function") {
+    if (resource._nnStatus === "fulfilled") return resource._nnValue;
+    if (resource._nnStatus === "rejected") throw resource._nnReason;
+    if (!resource._nnTracked) {
+      resource._nnTracked = true;
+      resource.then(
+        (v) => {
+          resource._nnStatus = "fulfilled";
+          resource._nnValue = v;
+        },
+        (e) => {
+          resource._nnStatus = "rejected";
+          resource._nnReason = e;
+        },
+      );
+    }
+    throw resource;
+  }
+  return resource;
+}
+
+// Reactive hooks for third-party React packages (Radix UI, @atomity/ui, @dnd-kit, framer-motion).
+export function useState(init) {
+  const inst = _currentInst;
+  if (!inst) {
+    const val = typeof init === "function" ? init() : init;
+    const box = { v: val };
+    return [box.v, (next) => { box.v = typeof next === "function" ? next(box.v) : next; }];
+  }
+  const idx = inst.idx++;
+  if (idx >= inst.hooks.length) {
+    const val = typeof init === "function" ? init() : init;
+    const h = { v: val };
+    h.set = (next) => {
+      const nv = typeof next === "function" ? next(h.v) : next;
+      if (Object.is(nv, h.v)) return;
+      h.v = nv;
+      _scheduleRerender(inst);
+    };
+    inst.hooks.push(h);
+  }
+  const h = inst.hooks[idx];
+  return [h.v, h.set];
+}
+
+export function useReducer(reducer, init, initArg) {
+  const inst = _currentInst;
+  if (!inst) {
+    const val = typeof initArg === "function" ? initArg(init) : init;
+    const box = { v: val };
+    return [box.v, (action) => { box.v = reducer(box.v, action); }];
+  }
+  const idx = inst.idx++;
+  if (idx >= inst.hooks.length) {
+    const val = typeof initArg === "function" ? initArg(init) : init;
+    const h = { v: val, reducer };
+    h.dispatch = (action) => {
+      const nv = h.reducer(h.v, action);
+      if (Object.is(nv, h.v)) return;
+      h.v = nv;
+      _scheduleRerender(inst);
+    };
+    inst.hooks.push(h);
+  }
+  const h = inst.hooks[idx];
+  h.reducer = reducer;
+  return [h.v, h.dispatch];
+}
+
+export function useRef(init) {
+  const inst = _currentInst;
+  if (!inst) return { current: init };
+  const idx = inst.idx++;
+  if (idx >= inst.hooks.length) {
+    inst.hooks.push({ current: init });
+  }
+  return inst.hooks[idx];
+}
+
+export function useMemo(fn, deps) {
+  const inst = _currentInst;
+  if (!inst) return fn();
+  const idx = inst.idx++;
+  if (idx >= inst.hooks.length) {
+    const h = { v: fn(), deps };
+    inst.hooks.push(h);
+    return h.v;
+  }
+  const h = inst.hooks[idx];
+  if (!deps || _depsChanged(h.deps, deps)) {
+    h.v = fn();
+    h.deps = deps;
+  }
+  return h.v;
+}
+
+export function useCallback(fn, deps) {
+  return useMemo(() => fn, deps);
+}
+
+export function useEffect(fn, deps) {
+  const inst = _currentInst;
+  if (!inst) {
+    if (typeof fn === "function") fn();
+    return;
+  }
+  const idx = inst.idx++;
+  if (idx >= inst.hooks.length) {
+    const h = { fn, deps, cleanup: null };
+    inst.hooks.push(h);
+    inst.pendingEffects.push(h);
+    return;
+  }
+  const h = inst.hooks[idx];
+  h.fn = fn;
+  if (!deps || _depsChanged(h.deps, deps)) {
+    h.deps = deps;
+    inst.pendingEffects.push(h);
+  }
+}
+
+export const useLayoutEffect = useEffect;
+
+export function flushSync(fn) {
+  return typeof fn === "function" ? fn() : undefined;
+}
+
+export function unstable_batchedUpdates(fn, arg) {
+  return typeof fn === "function" ? fn(arg) : undefined;
+}
+
+export class Component {
+  constructor(props) {
+    this.props = props || {};
+    this.state = null;
+  }
+  setState(partial, cb) {
+    const next = typeof partial === "function" ? partial(this.state, this.props) : partial;
+    if (next && typeof next === "object") {
+      this.state = { ...(this.state || {}), ...next };
+    }
+    if (this._nnInst) {
+      if (typeof cb === "function") {
+        if (!this._nnInst.classCallbacks) this._nnInst.classCallbacks = [];
+        this._nnInst.classCallbacks.push(cb);
+      }
+      _scheduleRerender(this._nnInst);
+    } else if (typeof cb === "function") {
+      cb();
+    }
+  }
+  forceUpdate(cb) {
+    if (this._nnInst) {
+      if (typeof cb === "function") {
+        if (!this._nnInst.classCallbacks) this._nnInst.classCallbacks = [];
+        this._nnInst.classCallbacks.push(cb);
+      }
+      _scheduleRerender(this._nnInst);
+    } else if (typeof cb === "function") {
+      cb();
+    }
+  }
+  render() {
+    return null;
+  }
+}
+Component.prototype.isReactComponent = {};
+
+export class PureComponent extends Component {}
+
+export function useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot) {
+  const readSnap = (gs, gss) =>
+    typeof document === "undefined" && typeof gss === "function" ? gss() : gs();
+  const inst = _currentInst;
+  if (!inst) return readSnap(getSnapshot, getServerSnapshot);
+  const idx = inst.idx++;
+  if (idx >= inst.hooks.length) {
+    const h = {
+      v: readSnap(getSnapshot, getServerSnapshot),
+      subscribe,
+      getSnapshot,
+      getServerSnapshot,
+      unsub: null,
+    };
+    const attach = (subFn) => {
+      if (typeof subFn !== "function" || typeof document === "undefined") return;
+      const u = subFn(() => {
+        const next = readSnap(h.getSnapshot, h.getServerSnapshot);
+        if (!Object.is(next, h.v)) {
+          h.v = next;
+          _scheduleRerender(inst);
+        }
+      });
+      if (typeof u === "function") {
+        h.unsub = u;
+        inst.unsubs.push(() => {
+          if (h.unsub === u) {
+            h.unsub = null;
+            u();
+          }
+        });
+      }
+    };
+    h.attach = attach;
+    inst.hooks.push(h);
+    attach(subscribe);
+    return h.v;
+  }
+  const h = inst.hooks[idx];
+  h.getSnapshot = getSnapshot;
+  h.getServerSnapshot = getServerSnapshot;
+  if (h.subscribe !== subscribe) {
+    if (typeof h.unsub === "function") {
+      try { h.unsub(); } catch {}
+      h.unsub = null;
+    }
+    h.subscribe = subscribe;
+    h.attach(subscribe);
+  }
+  h.v = readSnap(getSnapshot, getServerSnapshot);
+  return h.v;
+}
+
+export function useEffectEvent(fn) {
+  return fn;
+}
+
+export const useInsertionEffect = useEffect;
+
+export function useDeferredValue(value) {
+  return value;
+}
+
+export function useDebugValue() {}
+
+export function useImperativeHandle(ref, create) {
+  const val = typeof create === "function" ? create() : undefined;
+  if (typeof ref === "function") ref(val);
+  else if (ref) ref.current = val;
+}
+
+export function cache(fn) {
+  return fn;
+}
+
+export function createRef() {
+  return { current: null };
+}
+
+export function lazy(loader) {
+  return (props) => {
+    const anchor = document.createComment("nn-lazy");
+    const snap = snapCtx();
+    loader().then((mod) => {
+      if (!anchor.parentNode) return;
+      runCtx(snap, () => {
+        const Comp = mod.default || mod;
+        const nodes = toNodes(Comp(props));
+        if (nodes.length > 0) anchor.replaceWith(...nodes);
+      });
+    });
+    return anchor;
+  };
+}
+
+export function ViewTransition(props) {
+  return props ? props.children : null;
+}
+
+export function addTransitionType() {}
+
+export function Suspense(props) {
+  const tryRender = () => {
+    const nodes = toNodes(props && props.children !== undefined ? props.children : null);
+    if (nodes.length === 1) return nodes[0];
+    const f = document.createDocumentFragment();
+    for (let i = 0; i < nodes.length; i++) f.appendChild(nodes[i]);
+    return f;
+  };
+  try {
+    return tryRender();
+  } catch (thrown) {
+    if (!thrown || typeof thrown.then !== "function") throw thrown;
+    const anchor = document.createComment("nn-suspense");
+    const fallbackNodes = props && props.fallback !== undefined ? toNodes(props.fallback) : [];
+    const frag = document.createDocumentFragment();
+    for (const n of fallbackNodes) frag.appendChild(n);
+    frag.appendChild(anchor);
+    const snap = snapCtx();
+    let attempts = 0;
+    const resume = (promise) => {
+      if (++attempts > 20) {
+        console.error("[native-next] Suspense exceeded max retry limit");
+        return;
+      }
+      promise.then(
+        () => {
+          if (!anchor.parentNode) return;
+          runCtx(snap, () => {
+            try {
+              const next = tryRender();
+              const nextNodes = toNodes(next);
+              for (const n of fallbackNodes) {
+                if (n.parentNode) n.remove();
+              }
+              anchor.replaceWith(...nextNodes);
+            } catch (nextThrown) {
+              if (nextThrown && typeof nextThrown.then === "function") {
+                resume(nextThrown);
+              } else {
+                console.error("[native-next] Suspense resume error:", nextThrown);
+              }
+            }
+          });
+        },
+        (err) => {
+          console.error("[native-next] Suspense promise rejected:", err);
+        },
+      );
+    };
+    resume(thrown);
+    return frag;
+  }
+}
+
+export function StrictMode(props) {
+  return props && props.children !== undefined ? props.children : null;
+}
+
+export function Profiler(props) {
+  return props && props.children !== undefined ? props.children : null;
+}
+
+export function useId() {
+  const inst = _currentInst;
+  if (!inst) return `:nn${++_idCounter}:`;
+  const idx = inst.idx++;
+  if (idx >= inst.hooks.length) {
+    inst.hooks.push(`:nn${++_idCounter}:`);
+  }
+  return inst.hooks[idx];
+}
+
+export function startTransition(fn) {
+  if (typeof fn === "function") fn();
+}
+
+export function useTransition() {
+  const [isPending, setPending] = useState(false);
+  const start = useCallback((fn) => {
+    if (typeof fn !== "function") return;
+    setPending(true);
+    try {
+      const res = fn();
+      if (res && typeof res.then === "function") {
+        res.finally(() => setPending(false));
+      } else {
+        setPending(false);
+      }
+    } catch (err) {
+      setPending(false);
+      throw err;
+    }
+  }, []);
+  return [isPending, start];
+}
+
+// React 19 react-dom useFormStatus() backed by active form submission context.
+const _FormStatusContext = createContext({ pending: false, data: null, method: null, action: null });
+
+export function useFormStatus() {
+  return useContext(_FormStatusContext);
+}
+
+// React 19 useActionState(action, initialState, permalink?)
+export function useActionState(action, initialState) {
+  const [state, setState] = useState(initialState);
+  const [isPending, setPending] = useState(false);
+  const formAction = useCallback(async (payload) => {
+    setPending(true);
+    try {
+      const next = await action(state, payload);
+      setState(next);
+      return next;
+    } finally {
+      setPending(false);
+    }
+  }, [action, state]);
+  return [state, formAction, isPending];
+}
+
+// React 19 useOptimistic(passthrough, reducer?)
+export function useOptimistic(passthrough, reducer) {
+  const [opt, setOpt] = useState(passthrough);
+  const addOptimistic = useCallback((action) => {
+    setOpt((prev) => (typeof reducer === "function" ? reducer(prev, action) : action));
+  }, [reducer]);
+  return [opt, addOptimistic];
+}
+
+// react-dom / react-dom/client shims
+export function createRoot(container) {
+  return {
+    render(node) {
+      container.replaceChildren(...toNodes(node));
+    },
+    unmount() {
+      container.replaceChildren();
+    },
+  };
+}
+
+export function hydrateRoot(container, node) {
+  return createRoot(container);
+}
+
+export function renderToString(node) {
+  if (typeof document === "undefined") return "";
+  const box = document.createElement("div");
+  box.append(...toNodes(node));
+  return box.innerHTML;
+}
+
+export const renderToStaticMarkup = renderToString;
+
+const _PORTAL_TYPE = Symbol.for("nn.portal");
+
+export function createPortal(node, container) {
+  return {
+    $$nn: true,
+    type: _PORTAL_TYPE,
+    props: { children: node, container },
+    __nnRender() {
+      const parentOwner = _renderOwner;
+      let reused = null;
+      if (parentOwner && parentOwner._prevChildren && parentOwner._prevChildren.length > 0) {
+        const prevList = parentOwner._prevChildren;
+        for (let i = 0; i < prevList.length; i++) {
+          const cand = prevList[i];
+          if (cand && !cand._reused && !cand.disposed && cand.type === _PORTAL_TYPE) {
+            reused = cand;
+            break;
+          }
+        }
+      }
+      if (reused) {
+        reused._reused = true;
+        parentOwner._children.push(reused);
+        parentOwner._childCursor++;
+        if (container && reused.container !== container) {
+          const existing = _collectLiveNodes(reused.nodes, reused.container, reused);
+          container.append(...existing, reused.portalEnd);
+          reused.container = container;
+        }
+        _suppressRefs++;
+        let nextNodes;
+        try {
+          nextNodes = _evalChildren(reused, node);
+        } finally {
+          _suppressRefs--;
+        }
+        if (reused.container && reused.portalEnd.parentNode === reused.container) {
+          const livePrev = _collectLiveNodes(reused.nodes, reused.container, reused);
+          reused.nodes = _reconcileNodes(reused.container, livePrev, nextNodes, reused.portalEnd);
+        } else if (reused.container) {
+          reused.container.append(...nextNodes, reused.portalEnd);
+          for (let i = 0; i < nextNodes.length; i++) _attachRefs(nextNodes[i]);
+          reused.nodes = nextNodes;
+        } else {
+          reused.nodes = nextNodes;
+        }
+        const keepMarker = document.createComment("");
+        keepMarker.__nnReuseOf = reused.anchor;
+        return keepMarker;
+      }
+
+      const portalInst = {
+        type: _PORTAL_TYPE,
+        key: null,
+        _reused: false,
+        _children: [],
+        _prevChildren: null,
+        _childCursor: 0,
+        container,
+        anchor: document.createComment(""),
+        portalEnd: document.createComment(""),
+        nodes: [],
+        disposed: false,
+      };
+      portalInst.anchor.__nnInst = portalInst;
+      portalInst.anchor.__nnDispose = () => {
+        if (portalInst.disposed) return;
+        portalInst.disposed = true;
+        if (portalInst._children && portalInst._children.length) {
+          for (let i = 0; i < portalInst._children.length; i++) {
+            const ch = portalInst._children[i];
+            if (ch && ch.anchor && typeof ch.anchor.__nnDispose === "function") ch.anchor.__nnDispose();
+          }
+          portalInst._children.length = 0;
+        }
+        _disposeNodes(_collectLiveNodes(portalInst.nodes, portalInst.container, portalInst));
+        if (portalInst.portalEnd.parentNode) portalInst.portalEnd.remove();
+        portalInst.nodes = [];
+      };
+      onCleanup(portalInst.anchor.__nnDispose);
+      if (parentOwner) {
+        parentOwner._children.push(portalInst);
+        parentOwner._childCursor++;
+      }
+      const nodes = _evalChildren(portalInst, node);
+      portalInst.nodes = nodes;
+      if (container) {
+        container.append(...nodes, portalInst.portalEnd);
+        if (_suppressRefs > 0) {
+          for (let i = 0; i < nodes.length; i++) _attachRefs(nodes[i]);
+        }
+      }
+      return portalInst.anchor;
+    },
+  };
+}
+
+// Register global compat bridge so compiled Native Next components calling third-party
+// React components (`@atomity/ui`, Radix UI, framer-motion) execute them inside a reactive inst.
+if (typeof globalThis !== "undefined") {
+  globalThis.__nnCompatCall = (type, props) => createElement(type, props);
+}
+
+export const version = "19.0.0-nn-compat";
+
+const React = {
+  Fragment,
+  createElement,
+  cloneElement,
+  isValidElement,
+  Children,
+  forwardRef,
+  memo,
+  createContext,
+  useContext,
+  use,
+  useState,
+  useReducer,
+  useRef,
+  useMemo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useInsertionEffect,
+  useEffectEvent,
+  useSyncExternalStore,
+  useDeferredValue,
+  useDebugValue,
+  useImperativeHandle,
+  cache,
+  createRef,
+  lazy,
+  Suspense,
+  StrictMode,
+  Profiler,
+  flushSync,
+  unstable_batchedUpdates,
+  Component,
+  PureComponent,
+  useId,
+  startTransition,
+  useTransition,
+  useFormStatus,
+  useActionState,
+  useOptimistic,
+  version,
+};
+
+export default React;

@@ -1,0 +1,2074 @@
+package shim
+
+import (
+	"context"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/microsoft/TypeScript/tsc/internal/ast"
+	"github.com/microsoft/TypeScript/tsc/internal/bundled"
+	tscompiler "github.com/microsoft/TypeScript/tsc/internal/compiler"
+	"github.com/microsoft/TypeScript/tsc/internal/core"
+	"github.com/microsoft/TypeScript/tsc/internal/parser"
+	"github.com/microsoft/TypeScript/tsc/internal/scanner"
+	"github.com/microsoft/TypeScript/tsc/internal/tsoptions"
+	"github.com/microsoft/TypeScript/tsc/internal/tspath"
+	"github.com/microsoft/TypeScript/tsc/internal/vfs/osvfs"
+)
+
+// Re-export core AST & parser types from official Microsoft TypeScript/tsc.
+type (
+	SourceFile = ast.SourceFile
+	Node       = ast.Node
+	Kind       = ast.Kind
+	ScriptKind = core.ScriptKind
+)
+
+const (
+	ScriptKindJS  = core.ScriptKindJS
+	ScriptKindJSX = core.ScriptKindJSX
+	ScriptKindTS  = core.ScriptKindTS
+	ScriptKindTSX = core.ScriptKindTSX
+
+	KindImportDeclaration       = ast.KindImportDeclaration
+	KindFunctionDeclaration     = ast.KindFunctionDeclaration
+	KindMethodDeclaration       = ast.KindMethodDeclaration
+	KindVariableStatement       = ast.KindVariableStatement
+	KindVariableDeclaration     = ast.KindVariableDeclaration
+	KindExpressionStatement     = ast.KindExpressionStatement
+	KindReturnStatement         = ast.KindReturnStatement
+	KindStringLiteral           = ast.KindStringLiteral
+	KindNumericLiteral          = ast.KindNumericLiteral
+	KindTrueKeyword             = ast.KindTrueKeyword
+	KindFalseKeyword            = ast.KindFalseKeyword
+	KindIdentifier              = ast.KindIdentifier
+	KindParenthesizedExpression = ast.KindParenthesizedExpression
+	KindObjectLiteralExpression = ast.KindObjectLiteralExpression
+	KindArrayLiteralExpression  = ast.KindArrayLiteralExpression
+	KindPropertyAssignment      = ast.KindPropertyAssignment
+	KindShorthandProperty       = ast.KindShorthandPropertyAssignment
+	KindPropertyAccess          = ast.KindPropertyAccessExpression
+	KindCallExpression          = ast.KindCallExpression
+	KindArrowFunction           = ast.KindArrowFunction
+	KindFunctionExpression      = ast.KindFunctionExpression
+	KindBinaryExpression        = ast.KindBinaryExpression
+	KindConditionalExpression   = ast.KindConditionalExpression
+	KindAmpersandAmpersandToken = ast.KindAmpersandAmpersandToken
+	KindJsxElement              = ast.KindJsxElement
+	KindJsxSelfClosingElement   = ast.KindJsxSelfClosingElement
+	KindJsxFragment             = ast.KindJsxFragment
+	KindJsxExpression           = ast.KindJsxExpression
+	KindJsxText                 = ast.KindJsxText
+	KindJsxAttribute            = ast.KindJsxAttribute
+	KindJsxSpreadAttribute      = ast.KindJsxSpreadAttribute
+	KindExportKeyword           = ast.KindExportKeyword
+	KindAsyncKeyword            = ast.KindAsyncKeyword
+	KindDefaultKeyword          = ast.KindDefaultKeyword
+)
+
+// Parse parses TypeScript, TSX, JavaScript, or JSX source text using Microsoft's
+// official native Go TypeScript parser and returns the full AST SourceFile.
+func Parse(filename string, sourceText string, kind ScriptKind) *SourceFile {
+	opts := ast.SourceFileParseOptions{
+		FileName: tspath.RootedFilePath(filename),
+		PathKey:  tspath.PathKey(filename),
+	}
+	return parser.ParseSourceFile(opts, sourceText, kind)
+}
+
+// ParseFile detects ScriptKind from filename extension and parses via official tsgo.
+func ParseFile(filename string, sourceText string) *SourceFile {
+	return Parse(filename, sourceText, core.GetScriptKindFromFileName(tspath.RootedFilePath(filename)))
+}
+
+// ParseExpr parses a single JS/TSX expression using Microsoft's official parser.
+func ParseExpr(expr string) (*SourceFile, *Node) {
+	sf := Parse("__nn_expr.tsx", "("+expr+")", ScriptKindTSX)
+	if sf == nil || sf.Statements == nil || len(sf.Statements.Nodes) == 0 {
+		return sf, nil
+	}
+	st := sf.Statements.Nodes[0]
+	if st.Kind != KindExpressionStatement {
+		return sf, nil
+	}
+	return sf, UnwrapParens(st.AsExpressionStatement().Expression)
+}
+
+// NodeText returns the trivia-trimmed source text slice of node n within sf.
+func NodeText(sf *SourceFile, n *Node) string {
+	if sf == nil || n == nil {
+		return ""
+	}
+	src := sf.Text()
+	start := scanner.SkipTrivia(src, n.Pos())
+	end := n.End()
+	if start < 0 || end > len(src) || start > end {
+		return ""
+	}
+	return strings.TrimSpace(src[start:end])
+}
+
+// NodeSpan returns the trivia-skipped byte [start, end) span of node n.
+func NodeSpan(sf *SourceFile, n *Node) (int, int) {
+	if sf == nil || n == nil {
+		return 0, 0
+	}
+	return scanner.SkipTrivia(sf.Text(), n.Pos()), n.End()
+}
+
+// ForEachNode walks every descendant AST node in pre-order.
+func ForEachNode(n *Node, fn func(*Node) bool) {
+	if n == nil || !fn(n) {
+		return
+	}
+	n.ForEachChild(func(child *Node) bool {
+		ForEachNode(child, fn)
+		return false
+	})
+}
+
+// HasModifier reports whether a declaration node carries the specified modifier keyword.
+func HasModifier(n *Node, kind Kind) bool {
+	if n == nil || n.Modifiers() == nil {
+		return false
+	}
+	for _, m := range n.Modifiers().Nodes {
+		if m.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// UnwrapParens peels off any surrounding ParenthesizedExpression nodes.
+func UnwrapParens(n *Node) *Node {
+	for n != nil && n.Kind == KindParenthesizedExpression {
+		n = n.AsParenthesizedExpression().Expression
+	}
+	return n
+}
+
+// JsxAttrInfo is a clean, flat view of a JSX attribute or spread attribute.
+type JsxAttrInfo struct {
+	Name     string
+	Value    string
+	Expr     string
+	IsExpr   bool
+	IsBool   bool
+	IsSpread bool
+}
+
+// ExtractJsxAttrs returns all attributes from a JsxOpeningElement or JsxSelfClosingElement's attribute list.
+func ExtractJsxAttrs(sf *SourceFile, attrsNode *Node) []JsxAttrInfo {
+	if attrsNode == nil || attrsNode.AsJsxAttributes().Properties == nil {
+		return nil
+	}
+	props := attrsNode.AsJsxAttributes().Properties
+	out := make([]JsxAttrInfo, 0, len(props.Nodes))
+	for _, p := range props.Nodes {
+		switch p.Kind {
+		case KindJsxSpreadAttribute:
+			out = append(out, JsxAttrInfo{
+				IsSpread: true,
+				Expr:     NodeText(sf, p.AsJsxSpreadAttribute().Expression),
+			})
+		case KindJsxAttribute:
+			at := p.AsJsxAttribute()
+			name := NodeText(sf, at.Name())
+			init := at.Initializer
+			if init == nil {
+				out = append(out, JsxAttrInfo{Name: name, IsBool: true})
+				continue
+			}
+			switch init.Kind {
+			case KindStringLiteral:
+				out = append(out, JsxAttrInfo{Name: name, Value: init.Text()})
+			case KindJsxExpression:
+				jx := init.AsJsxExpression()
+				if jx.Expression != nil {
+					out = append(out, JsxAttrInfo{
+						Name:   name,
+						IsExpr: true,
+						Expr:   NodeText(sf, jx.Expression),
+					})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// NamedImportSpec describes one `{ Imported as Local }` binding in an ImportDeclaration.
+type NamedImportSpec struct {
+	Imported   string
+	Local      string
+	IsTypeOnly bool
+}
+
+// ImportInfo describes a static ES import declaration extracted via official AST.
+type ImportInfo struct {
+	Start         int
+	End           int
+	ClauseText    string
+	Specifier     string
+	IsSideOnly    bool
+	IsTypeOnly    bool
+	DefaultName   string
+	NamespaceName string
+	Named         []NamedImportSpec
+}
+
+// ExtractImports returns all top-level ImportDeclarations in sf.
+func ExtractImports(sf *SourceFile) []ImportInfo {
+	if sf == nil || sf.Statements == nil {
+		return nil
+	}
+	var out []ImportInfo
+	for _, stmt := range sf.Statements.Nodes {
+		if stmt.Kind != KindImportDeclaration {
+			continue
+		}
+		imp := stmt.AsImportDeclaration()
+		if imp.ModuleSpecifier == nil || imp.ModuleSpecifier.Kind != KindStringLiteral {
+			continue
+		}
+		start, end := NodeSpan(sf, stmt)
+		info := ImportInfo{
+			Start:      start,
+			End:        end,
+			Specifier:  imp.ModuleSpecifier.Text(),
+			IsSideOnly: imp.ImportClause == nil,
+		}
+		if imp.ImportClause != nil {
+			info.ClauseText = NodeText(sf, imp.ImportClause)
+			ic := imp.ImportClause.AsImportClause()
+			info.IsTypeOnly = ic.IsTypeOnly()
+			if ic.Name() != nil && ic.Name().Kind == KindIdentifier {
+				info.DefaultName = ic.Name().Text()
+			}
+			if ic.NamedBindings != nil {
+				switch ic.NamedBindings.Kind {
+				case ast.KindNamespaceImport:
+					ns := ic.NamedBindings.AsNamespaceImport()
+					if ns.Name() != nil && ns.Name().Kind == KindIdentifier {
+						info.NamespaceName = ns.Name().Text()
+					}
+				case ast.KindNamedImports:
+					ni := ic.NamedBindings.AsNamedImports()
+					if ni.Elements != nil {
+						for _, el := range ni.Elements.Nodes {
+							if el.Kind != ast.KindImportSpecifier {
+								continue
+							}
+							sp := el.AsImportSpecifier()
+							if sp.Name() == nil {
+								continue
+							}
+							local := sp.Name().Text()
+							imported := local
+							if sp.PropertyName != nil {
+								imported = sp.PropertyName.Text()
+							}
+							info.Named = append(info.Named, NamedImportSpec{
+								Imported:   imported,
+								Local:      local,
+								IsTypeOnly: sp.IsTypeOnly,
+							})
+						}
+					}
+				}
+			}
+		}
+		out = append(out, info)
+	}
+	return out
+}
+
+// DirectiveSpan returns the exact byte span of a leading `"use client"` / `"use server"`
+// directive statement in sf, if present.
+func DirectiveSpan(sf *SourceFile) (int, int, bool) {
+	if sf == nil || sf.Statements == nil || len(sf.Statements.Nodes) == 0 {
+		return 0, 0, false
+	}
+	first := sf.Statements.Nodes[0]
+	if first.Kind != KindExpressionStatement {
+		return 0, 0, false
+	}
+	ex := first.AsExpressionStatement().Expression
+	if ex == nil || ex.Kind != KindStringLiteral {
+		return 0, 0, false
+	}
+	txt := ex.Text()
+	if txt == "use client" || txt == "use server" {
+		s, e := NodeSpan(sf, first)
+		return s, e, true
+	}
+	return 0, 0, false
+}
+
+// FuncInfo describes a top-level FunctionDeclaration or block-bodied `const Name = (...) => { ... }`
+// arrow component extracted via official AST.
+type FuncInfo struct {
+	Node         *Node
+	Name         string
+	Start        int
+	BodyStart    int
+	BodyEnd      int
+	StmtEnd      int
+	ParamsText   string
+	IsExported   bool
+	IsDefault    bool
+	IsAsync      bool
+	IsConstArrow bool
+}
+
+// TopLevelFunctions returns all top-level FunctionDeclarations and block-bodied PascalCase
+// `const Name = (...) => { ... }` declarations in sf.Statements.
+func TopLevelFunctions(sf *SourceFile) []FuncInfo {
+	if sf == nil || sf.Statements == nil {
+		return nil
+	}
+	src := sf.Text()
+	var out []FuncInfo
+	for _, stmt := range sf.Statements.Nodes {
+		switch stmt.Kind {
+		case KindFunctionDeclaration:
+			fn := stmt.AsFunctionDeclaration()
+			if fn.Name() == nil || fn.Body == nil {
+				continue
+			}
+			start := scanner.SkipTrivia(src, stmt.Pos())
+			bodyStart := scanner.SkipTrivia(src, fn.Body.Pos())
+			bodyEnd := fn.Body.End() - 1
+			if bodyEnd < bodyStart || bodyEnd >= len(src) {
+				continue
+			}
+			out = append(out, FuncInfo{
+				Node:       stmt,
+				Name:       fn.Name().Text(),
+				Start:      start,
+				BodyStart:  bodyStart,
+				BodyEnd:    bodyEnd,
+				StmtEnd:    stmt.End(),
+				ParamsText: extractParamsText(src, fn.Parameters),
+				IsExported: HasModifier(stmt, KindExportKeyword),
+				IsDefault:  HasModifier(stmt, KindDefaultKeyword),
+				IsAsync:    HasModifier(stmt, KindAsyncKeyword),
+			})
+
+		case KindVariableStatement:
+			vs := stmt.AsVariableStatement()
+			if vs.DeclarationList == nil {
+				continue
+			}
+			dl := vs.DeclarationList.AsVariableDeclarationList()
+			if dl.Declarations == nil || len(dl.Declarations.Nodes) != 1 {
+				continue
+			}
+			vd := dl.Declarations.Nodes[0].AsVariableDeclaration()
+			if vd.Name() == nil || vd.Name().Kind != KindIdentifier || vd.Initializer == nil {
+				continue
+			}
+			name := vd.Name().Text()
+			init := UnwrapParens(vd.Initializer)
+			if init.Kind != KindArrowFunction {
+				continue
+			}
+			isPascal := name != "" && name[0] >= 'A' && name[0] <= 'Z'
+			isExportedAsync := HasModifier(stmt, KindExportKeyword) && HasModifier(init, KindAsyncKeyword)
+			if !isPascal && !isExportedAsync {
+				continue
+			}
+			af := init.AsArrowFunction()
+			if af.Body == nil || af.Body.Kind != ast.KindBlock {
+				continue
+			}
+			start := scanner.SkipTrivia(src, stmt.Pos())
+			bodyStart := scanner.SkipTrivia(src, af.Body.Pos())
+			bodyEnd := af.Body.End() - 1
+			if bodyEnd < bodyStart || bodyEnd >= len(src) {
+				continue
+			}
+			out = append(out, FuncInfo{
+				Node:         stmt,
+				Name:         name,
+				Start:        start,
+				BodyStart:    bodyStart,
+				BodyEnd:      bodyEnd,
+				StmtEnd:      stmt.End(),
+				ParamsText:   extractParamsText(src, af.Parameters),
+				IsExported:   HasModifier(stmt, KindExportKeyword),
+				IsAsync:      HasModifier(init, KindAsyncKeyword),
+				IsConstArrow: true,
+			})
+		}
+	}
+	return out
+}
+
+func extractParamsText(src string, params *ast.NodeList) string {
+	if params == nil || len(params.Nodes) == 0 {
+		return ""
+	}
+	pStart := scanner.SkipTrivia(src, params.Nodes[0].Pos())
+	pEnd := params.Nodes[len(params.Nodes)-1].End()
+	if pStart >= 0 && pEnd <= len(src) && pStart <= pEnd {
+		return strings.TrimSpace(src[pStart:pEnd])
+	}
+	return ""
+}
+
+// Directive reports whether sf starts with a `"use client"` or `"use server"` directive.
+func Directive(sf *SourceFile) string {
+	if sf == nil || sf.Statements == nil || len(sf.Statements.Nodes) == 0 {
+		return ""
+	}
+	first := sf.Statements.Nodes[0]
+	if first.Kind != KindExpressionStatement {
+		return ""
+	}
+	expr := first.AsExpressionStatement().Expression
+	if expr != nil && expr.Kind == KindStringLiteral {
+		txt := expr.Text()
+		if txt == "use client" || txt == "use server" {
+			return txt
+		}
+	}
+	return ""
+}
+
+// Metadata extracts static `export const metadata = { title, description }` via AST.
+func Metadata(sf *SourceFile) (title string, description string) {
+	if sf == nil || sf.Statements == nil {
+		return "", ""
+	}
+	for _, stmt := range sf.Statements.Nodes {
+		if stmt.Kind != KindVariableStatement {
+			continue
+		}
+		vs := stmt.AsVariableStatement()
+		if vs.DeclarationList == nil || vs.DeclarationList.AsVariableDeclarationList().Declarations == nil {
+			continue
+		}
+		for _, d := range vs.DeclarationList.AsVariableDeclarationList().Declarations.Nodes {
+			vd := d.AsVariableDeclaration()
+			if vd.Name() == nil || vd.Name().Kind != KindIdentifier || vd.Name().Text() != "metadata" || vd.Initializer == nil {
+				continue
+			}
+			init := UnwrapParens(vd.Initializer)
+			if init.Kind != KindObjectLiteralExpression || init.AsObjectLiteralExpression().Properties == nil {
+				continue
+			}
+			for _, prop := range init.AsObjectLiteralExpression().Properties.Nodes {
+				if prop.Kind != KindPropertyAssignment {
+					continue
+				}
+				pa := prop.AsPropertyAssignment()
+				if pa.Name() == nil || pa.Initializer == nil || pa.Initializer.Kind != KindStringLiteral {
+					continue
+				}
+				switch pa.Name().Text() {
+				case "title":
+					title = pa.Initializer.Text()
+				case "description":
+					description = pa.Initializer.Text()
+				}
+			}
+		}
+	}
+	return title, description
+}
+
+// MapCallInfo describes an `arr.map((item, idx) => body)` expression parsed via AST.
+type MapCallInfo struct {
+	ArrayExpr string
+	ItemParam string
+	IdxParam  string
+	BodyNode  *Node
+	BodyText  string
+}
+
+// ParseMapCall parses `expr` as a `.map()` call using Microsoft's official AST.
+func ParseMapCall(expr string) (*MapCallInfo, bool) {
+	sf, root := ParseExpr(expr)
+	if root == nil || root.Kind != KindCallExpression {
+		return nil, false
+	}
+	call := root.AsCallExpression()
+	if call.Expression == nil || call.Expression.Kind != KindPropertyAccess {
+		return nil, false
+	}
+	pa := call.Expression.AsPropertyAccessExpression()
+	if pa.Name() == nil || pa.Name().Text() != "map" {
+		return nil, false
+	}
+	if call.Arguments == nil || len(call.Arguments.Nodes) == 0 {
+		return nil, false
+	}
+	cb := UnwrapParens(call.Arguments.Nodes[0])
+	if cb.Kind != KindArrowFunction {
+		return nil, false
+	}
+	af := cb.AsArrowFunction()
+	if af.Parameters == nil || len(af.Parameters.Nodes) == 0 || af.Body == nil {
+		return nil, false
+	}
+	if af.Parameters.Nodes[0].Name() == nil || af.Parameters.Nodes[0].Name().Kind != KindIdentifier {
+		return nil, false
+	}
+	itemParam := NodeText(sf, af.Parameters.Nodes[0].Name())
+	idxParam := "_i"
+	if len(af.Parameters.Nodes) > 1 {
+		if af.Parameters.Nodes[1].Name() == nil || af.Parameters.Nodes[1].Name().Kind != KindIdentifier {
+			return nil, false
+		}
+		idxParam = NodeText(sf, af.Parameters.Nodes[1].Name())
+	}
+	bodyNode := UnwrapParens(af.Body)
+	return &MapCallInfo{
+		ArrayExpr: NodeText(sf, pa.Expression),
+		ItemParam: itemParam,
+		IdxParam:  idxParam,
+		BodyNode:  bodyNode,
+		BodyText:  NodeText(sf, bodyNode),
+	}, true
+}
+
+// ParseLogicalAnd splits `a && b` on the LAST top-level `&&` via official AST
+// (so `a && b && <Banner />` cleanly yields cond=`a && b`, rhs=`<Banner />`).
+func ParseLogicalAnd(expr string) (cond string, rhs string, ok bool) {
+	sf, root := ParseExpr(expr)
+	if root == nil || root.Kind != KindBinaryExpression {
+		return "", "", false
+	}
+	be := root.AsBinaryExpression()
+	if be.OperatorToken == nil || be.OperatorToken.Kind != KindAmpersandAmpersandToken {
+		return "", "", false
+	}
+	return NodeText(sf, be.Left), NodeText(sf, UnwrapParens(be.Right)), true
+}
+
+// ParseTernary parses `cond ? thenExpr : elseExpr` via official AST.
+func ParseTernary(expr string) (cond string, thenExpr string, elseExpr string, ok bool) {
+	sf, root := ParseExpr(expr)
+	if root == nil || root.Kind != KindConditionalExpression {
+		return "", "", "", false
+	}
+	ce := root.AsConditionalExpression()
+	return NodeText(sf, ce.Condition), NodeText(sf, UnwrapParens(ce.WhenTrue)), NodeText(sf, UnwrapParens(ce.WhenFalse)), true
+}
+
+// StaticArrayItem represents one scalar or flat object literal element.
+type StaticArrayItem struct {
+	IsObj  bool
+	Scalar string
+	Fields map[string]string
+}
+
+// ExtractStaticArrays finds non-state `const name = [...]` literals via official AST.
+func ExtractStaticArrays(sf *SourceFile, skip map[string]string) map[string][]StaticArrayItem {
+	out := map[string][]StaticArrayItem{}
+	if sf == nil {
+		return out
+	}
+	ForEachNode(sf.AsNode(), func(n *Node) bool {
+		if n.Kind != KindVariableDeclaration {
+			return true
+		}
+		vd := n.AsVariableDeclaration()
+		if vd.Name() == nil || vd.Name().Kind != KindIdentifier || vd.Initializer == nil {
+			return true
+		}
+		name := vd.Name().Text()
+		if _, isSig := skip[name]; isSig {
+			return true
+		}
+		if items, ok := ExtractStaticArrayLiteralNode(vd.Initializer); ok && len(items) > 0 {
+			out[name] = items
+		}
+		return true
+	})
+	return out
+}
+
+// ExtractStaticArrayLiteralNode converts an ArrayLiteralExpression AST node into StaticArrayItems.
+func ExtractStaticArrayLiteralNode(n *Node) ([]StaticArrayItem, bool) {
+	n = UnwrapParens(n)
+	if n == nil || n.Kind != KindArrayLiteralExpression {
+		return nil, false
+	}
+	elems := n.AsArrayLiteralExpression().Elements
+	if elems == nil {
+		return nil, true
+	}
+	items := make([]StaticArrayItem, 0, len(elems.Nodes))
+	for _, el := range elems.Nodes {
+		el = UnwrapParens(el)
+		if el.Kind == KindObjectLiteralExpression {
+			fields := map[string]string{}
+			props := el.AsObjectLiteralExpression().Properties
+			if props == nil {
+				return nil, false
+			}
+			for _, p := range props.Nodes {
+				if p.Kind != KindPropertyAssignment {
+					return nil, false
+				}
+				pa := p.AsPropertyAssignment()
+				if pa.Name() == nil || pa.Initializer == nil {
+					return nil, false
+				}
+				val, ok := astScalar(pa.Initializer)
+				if !ok {
+					return nil, false
+				}
+				fields[pa.Name().Text()] = val
+			}
+			items = append(items, StaticArrayItem{IsObj: true, Fields: fields})
+			continue
+		}
+		val, ok := astScalar(el)
+		if !ok {
+			return nil, false
+		}
+		items = append(items, StaticArrayItem{Scalar: val})
+	}
+	return items, len(items) > 0
+}
+
+func astScalar(n *Node) (string, bool) {
+	n = UnwrapParens(n)
+	if n == nil {
+		return "", false
+	}
+	switch n.Kind {
+	case KindStringLiteral, KindNumericLiteral:
+		return n.Text(), true
+	case KindTrueKeyword:
+		return "true", true
+	case KindFalseKeyword:
+		return "false", true
+	}
+	return "", false
+}
+
+// TextEdit represents a byte-range replacement within a source string.
+type TextEdit struct {
+	Start int
+	End   int
+	Text  string
+}
+
+// ApplyEdits applies non-overlapping edits from end to start.
+func ApplyEdits(src string, edits []TextEdit) string {
+	if len(edits) == 0 {
+		return src
+	}
+	slices.SortFunc(edits, func(a, b TextEdit) int {
+		if a.Start != b.Start {
+			return b.Start - a.Start
+		}
+		return b.End - a.End
+	})
+	out := src
+	lastStart := len(src) + 1
+	for _, e := range edits {
+		if e.End > lastStart || e.Start < 0 || e.End > len(out) || e.Start > e.End {
+			continue
+		}
+		out = out[:e.Start] + e.Text + out[e.End:]
+		lastStart = e.Start
+	}
+	return out
+}
+
+// RewriteExprIdentifiers rewrites bare identifier reads using the official AST,
+// automatically skipping comments, strings, member property names, object keys,
+// and shadowed arrow-function parameters, and expanding shorthand `{ count }` to `{ count: count.v }`.
+func RewriteExprIdentifiers(expr string, signals map[string]string, memos map[string]bool, propsMap map[string]string, propName string, propKeys ...map[string]string) string {
+	var pk map[string]string
+	if len(propKeys) > 0 {
+		pk = propKeys[0]
+	}
+	if len(signals) == 0 && len(memos) == 0 && len(propsMap) == 0 {
+		return expr
+	}
+	wrapped := "(" + expr + ")"
+	sf := Parse("__nn_rw.tsx", wrapped, ScriptKindTSX)
+	if sf == nil || sf.Statements == nil || len(sf.Statements.Nodes) == 0 {
+		return expr
+	}
+	var edits []TextEdit
+	var walk func(n *Node, shadowed map[string]bool)
+	walk = func(n *Node, shadowed map[string]bool) {
+		if n == nil || ast.IsTypeNode(n) || n.Kind == ast.KindInterfaceDeclaration || n.Kind == ast.KindTypeAliasDeclaration || n.Kind == ast.KindPropertySignature || n.Kind == ast.KindMethodSignature {
+			return
+		}
+		switch n.Kind {
+		case KindVariableDeclaration:
+			walk(n.AsVariableDeclaration().Initializer, shadowed)
+			return
+		case KindArrowFunction:
+			af := n.AsArrowFunction()
+			next := copyBoolMap(shadowed)
+			addParamsToScope(af.Parameters, next)
+			walk(af.Body, next)
+			return
+		case KindPropertyAccess:
+			walk(n.AsPropertyAccessExpression().Expression, shadowed)
+			return
+		case KindPropertyAssignment:
+			walk(n.AsPropertyAssignment().Initializer, shadowed)
+			return
+		case KindJsxAttribute:
+			walk(n.AsJsxAttribute().Initializer, shadowed)
+			return
+		case KindJsxSelfClosingElement:
+			walk(n.AsJsxSelfClosingElement().Attributes, shadowed)
+			return
+		case ast.KindJsxOpeningElement:
+			walk(n.AsJsxOpeningElement().Attributes, shadowed)
+			return
+		case ast.KindJsxClosingElement:
+			return
+		case KindShorthandProperty:
+			sp := n.AsShorthandPropertyAssignment()
+			if sp.Name() != nil {
+				name := sp.Name().Text()
+				if !shadowed[name] {
+					if repl, ok := identReplacement(name, signals, memos, propsMap, pk, propName); ok {
+						s, e := NodeSpan(sf, sp.Name())
+						edits = append(edits, TextEdit{Start: s, End: e, Text: name + ": " + repl})
+					}
+				}
+			}
+			return
+		case KindCallExpression:
+			ce := n.AsCallExpression()
+			if ce.Expression != nil && ce.Expression.Kind == KindIdentifier && memos[ce.Expression.Text()] && (ce.Arguments == nil || len(ce.Arguments.Nodes) == 0) {
+				return
+			}
+		case KindIdentifier:
+			name := n.Text()
+			if shadowed[name] {
+				return
+			}
+			if repl, ok := identReplacement(name, signals, memos, propsMap, pk, propName); ok {
+				s, e := NodeSpan(sf, n)
+				edits = append(edits, TextEdit{Start: s, End: e, Text: repl})
+			}
+			return
+		}
+		n.ForEachChild(func(ch *Node) bool {
+			walk(ch, shadowed)
+			return false
+		})
+	}
+	walk(sf.Statements.Nodes[0], map[string]bool{})
+	res := ApplyEdits(wrapped, edits)
+	if len(res) >= 2 && res[0] == '(' && res[len(res)-1] == ')' {
+		return res[1 : len(res)-1]
+	}
+	return res
+}
+
+func identReplacement(name string, signals map[string]string, memos map[string]bool, propsMap map[string]string, propKeys map[string]string, propName string) (string, bool) {
+	if sigVal, ok := signals[name]; ok {
+		if strings.HasPrefix(sigVal, "#") {
+			return "$g($," + sigVal[1:] + ")", true
+		}
+		return name + ".v", true
+	}
+	if memos[name] {
+		return name + "()", true
+	}
+	if def, ok := propsMap[name]; ok {
+		if propName == "" {
+			propName = "$p"
+		}
+		key := name
+		if k, hasKey := propKeys[name]; hasKey && k != "" {
+			key = k
+		}
+		if def != "" {
+			return "(" + propName + "." + key + " ?? " + def + ")", true
+		}
+		return propName + "." + key, true
+	}
+	return "", false
+}
+
+// CollectExprDeps returns deduplicated signal names referenced by expr using the official AST.
+func CollectExprDeps(expr string, signals map[string]string, memos map[string]bool) []string {
+	if len(signals) == 0 && len(memos) == 0 {
+		return nil
+	}
+	_, root := ParseExpr(expr)
+	if root == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	var walk func(n *Node, shadowed map[string]bool)
+	walk = func(n *Node, shadowed map[string]bool) {
+		if n == nil || ast.IsTypeNode(n) || n.Kind == ast.KindInterfaceDeclaration || n.Kind == ast.KindTypeAliasDeclaration || n.Kind == ast.KindPropertySignature || n.Kind == ast.KindMethodSignature {
+			return
+		}
+		switch n.Kind {
+		case KindVariableDeclaration:
+			walk(n.AsVariableDeclaration().Initializer, shadowed)
+			return
+		case KindArrowFunction:
+			af := n.AsArrowFunction()
+			next := copyBoolMap(shadowed)
+			addParamsToScope(af.Parameters, next)
+			walk(af.Body, next)
+			return
+		case KindPropertyAccess:
+			walk(n.AsPropertyAccessExpression().Expression, shadowed)
+			return
+		case KindPropertyAssignment:
+			walk(n.AsPropertyAssignment().Initializer, shadowed)
+			return
+		case KindIdentifier:
+			name := n.Text()
+			if shadowed[name] {
+				return
+			}
+			if _, ok := signals[name]; ok && !seen[name] {
+				seen[name] = true
+				out = append(out, name)
+			}
+			if memos[name] {
+				for sig := range signals {
+					if !seen[sig] {
+						seen[sig] = true
+						out = append(out, sig)
+					}
+				}
+			}
+			return
+		}
+		n.ForEachChild(func(ch *Node) bool {
+			walk(ch, shadowed)
+			return false
+		})
+	}
+	walk(root, map[string]bool{})
+	return out
+}
+
+func copyBoolMap(in map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// NextConfigAST extracts basePath, trailingSlash, images, redirects, rewrites, and headers
+// from `next.config.{ts,mjs,js}` using the official Microsoft TypeScript/tsc AST.
+type NextConfigAST struct {
+	BasePath      string
+	TrailingSlash bool
+	Images        bool
+	Redirects     []RouteEntry
+	Rewrites      []RouteEntry
+	Headers       []HeaderEntry
+}
+
+type RouteEntry struct {
+	Source      string
+	Destination string
+	Permanent   bool
+}
+
+type HeaderEntry struct {
+	Source  string
+	Headers map[string]string
+}
+
+func ExtractNextConfig(filename, src string) *NextConfigAST {
+	cfg := &NextConfigAST{}
+	sf := ParseFile(filename, src)
+	if sf == nil {
+		return cfg
+	}
+	ForEachNode(sf.AsNode(), func(n *Node) bool {
+		switch n.Kind {
+		case KindPropertyAssignment:
+			pa := n.AsPropertyAssignment()
+			if pa.Name() == nil || pa.Initializer == nil {
+				return true
+			}
+			switch pa.Name().Text() {
+			case "basePath":
+				if pa.Initializer.Kind == KindStringLiteral {
+					cfg.BasePath = pa.Initializer.Text()
+				}
+			case "trailingSlash":
+				cfg.TrailingSlash = pa.Initializer.Kind == KindTrueKeyword
+			case "images":
+				cfg.Images = true
+			}
+		case KindMethodDeclaration:
+			md := n.AsMethodDeclaration()
+			if md.Name() == nil || md.Body == nil {
+				return true
+			}
+			switch md.Name().Text() {
+			case "redirects":
+				cfg.Redirects = extractRouteArray(md.Body)
+			case "rewrites":
+				cfg.Rewrites = extractRouteArray(md.Body)
+			case "headers":
+				cfg.Headers = extractHeaderArray(md.Body)
+			}
+		}
+		return true
+	})
+	return cfg
+}
+
+func extractRouteArray(body *Node) []RouteEntry {
+	var out []RouteEntry
+	ForEachNode(body, func(n *Node) bool {
+		if n.Kind != KindObjectLiteralExpression || n.AsObjectLiteralExpression().Properties == nil {
+			return true
+		}
+		var e RouteEntry
+		for _, p := range n.AsObjectLiteralExpression().Properties.Nodes {
+			if p.Kind != KindPropertyAssignment {
+				continue
+			}
+			pa := p.AsPropertyAssignment()
+			if pa.Name() == nil || pa.Initializer == nil {
+				continue
+			}
+			switch pa.Name().Text() {
+			case "source":
+				if pa.Initializer.Kind == KindStringLiteral {
+					e.Source = pa.Initializer.Text()
+				}
+			case "destination":
+				if pa.Initializer.Kind == KindStringLiteral {
+					e.Destination = pa.Initializer.Text()
+				}
+			case "permanent":
+				e.Permanent = pa.Initializer.Kind == KindTrueKeyword
+			}
+		}
+		if e.Source != "" && e.Destination != "" {
+			out = append(out, e)
+		}
+		return false
+	})
+	return out
+}
+
+func extractHeaderArray(body *Node) []HeaderEntry {
+	var out []HeaderEntry
+	ForEachNode(body, func(n *Node) bool {
+		if n.Kind != KindObjectLiteralExpression || n.AsObjectLiteralExpression().Properties == nil {
+			return true
+		}
+		var e HeaderEntry
+		e.Headers = map[string]string{}
+		for _, p := range n.AsObjectLiteralExpression().Properties.Nodes {
+			if p.Kind != KindPropertyAssignment {
+				continue
+			}
+			pa := p.AsPropertyAssignment()
+			if pa.Name() == nil || pa.Initializer == nil {
+				continue
+			}
+			switch pa.Name().Text() {
+			case "source":
+				if pa.Initializer.Kind == KindStringLiteral {
+					e.Source = pa.Initializer.Text()
+				}
+			case "headers":
+				if pa.Initializer.Kind == KindArrayLiteralExpression && pa.Initializer.AsArrayLiteralExpression().Elements != nil {
+					for _, hNode := range pa.Initializer.AsArrayLiteralExpression().Elements.Nodes {
+						if hNode.Kind != KindObjectLiteralExpression || hNode.AsObjectLiteralExpression().Properties == nil {
+							continue
+						}
+						var k, v string
+						for _, hp := range hNode.AsObjectLiteralExpression().Properties.Nodes {
+							if hp.Kind != KindPropertyAssignment {
+								continue
+							}
+							hpa := hp.AsPropertyAssignment()
+							if hpa.Name() == nil || hpa.Initializer == nil || hpa.Initializer.Kind != KindStringLiteral {
+								continue
+							}
+							if hpa.Name().Text() == "key" {
+								k = hpa.Initializer.Text()
+							} else if hpa.Name().Text() == "value" {
+								v = hpa.Initializer.Text()
+							}
+						}
+						if k != "" {
+							e.Headers[k] = v
+						}
+					}
+				}
+			}
+		}
+		if e.Source != "" && len(e.Headers) > 0 {
+			out = append(out, e)
+		}
+		return false
+	})
+	return out
+}
+
+// --- General-purpose AST helpers for compiler lowering (zero regexes / zero manual scanners) ---
+
+// ParseObjectBindingParams parses a function parameter list via official TypeScript/tsc AST
+// and returns (propName, propsMap, propKeys, restName) where:
+//   - propsMap maps local binding name -> default expr text
+//   - propKeys maps local binding name -> external property key when renamed (`{ className: cls }`)
+//   - restName is the `...rest` binding identifier if present
+func ParseObjectBindingParams(paramsText string) (string, map[string]string, map[string]string, string) {
+	propsMap := map[string]string{}
+	propKeys := map[string]string{}
+	trimmed := strings.TrimSpace(paramsText)
+	if trimmed == "" {
+		return "$p", propsMap, propKeys, ""
+	}
+	sf := Parse("__nn_params.tsx", "function _("+trimmed+"){}", ScriptKindTSX)
+	if sf == nil || sf.Statements == nil || len(sf.Statements.Nodes) == 0 {
+		return "$p", propsMap, propKeys, ""
+	}
+	st := sf.Statements.Nodes[0]
+	if st.Kind != KindFunctionDeclaration {
+		return "$p", propsMap, propKeys, ""
+	}
+	params := st.AsFunctionDeclaration().Parameters
+	if params == nil || len(params.Nodes) == 0 {
+		return "$p", propsMap, propKeys, ""
+	}
+	first := params.Nodes[0]
+	name := first.Name()
+	if name == nil {
+		return "$p", propsMap, propKeys, ""
+	}
+	if name.Kind == KindIdentifier {
+		return name.Text(), propsMap, propKeys, ""
+	}
+	if name.Kind == ast.KindObjectBindingPattern {
+		restName := ""
+		obp := name.AsBindingPattern()
+		if obp.Elements != nil {
+			for _, el := range obp.Elements.Nodes {
+				if el.Kind != ast.KindBindingElement {
+					continue
+				}
+				be := el.AsBindingElement()
+				if be.Name() == nil || be.Name().Kind != KindIdentifier {
+					continue
+				}
+				if be.DotDotDotToken != nil {
+					restName = be.Name().Text()
+					continue
+				}
+				localName := be.Name().Text()
+				if be.PropertyName != nil {
+					propKeys[localName] = be.PropertyName.Text()
+				}
+				def := ""
+				if be.Initializer != nil {
+					def = NodeText(sf, be.Initializer)
+					if len(propsMap) > 0 {
+						def = RewriteBodyIdentifiers("("+def+")", nil, nil, propsMap, "$p", nil, propKeys)
+					}
+				}
+				propsMap[localName] = def
+			}
+		}
+		return "$p", propsMap, propKeys, restName
+	}
+	return "$p", propsMap, propKeys, ""
+}
+
+// HookCall describes a direct top-level React hook statement extracted from a component body AST.
+type HookCall struct {
+	Start          int      // byte offset within body
+	End            int      // byte offset within body
+	Hook           string   // e.g. "useState", "useEffect", ...
+	Bindings       []string // identifier(s) bound by `const x = ...` or `const [a, b] = ...`
+	Args           []string // raw AST source slices of each call argument
+	FirstArgIsFunc bool     // true if Args[0] is an ArrowFunction or FunctionExpression (e.g. lazy useState)
+	ArrowBody      string   // unwrapped body text if Args[0] is an arrow function
+	IsBlock        bool     // true if ArrowBody came from a Block `{ ... }`
+	DepText        string   // raw text of dependency array argument if present
+	DepNames       []string // exact identifier names referenced inside dependency array
+	HasDeps        bool     // true if an explicit dependency array argument was provided
+}
+
+func extractHookName(callee *Node) string {
+	callee = UnwrapParens(callee)
+	if callee == nil {
+		return ""
+	}
+	switch callee.Kind {
+	case KindIdentifier:
+		return callee.Text()
+	case KindPropertyAccess:
+		pa := callee.AsPropertyAccessExpression()
+		if pa.Expression != nil && pa.Expression.Kind == KindIdentifier && pa.Expression.Text() == "React" && pa.Name() != nil {
+			return pa.Name().Text()
+		}
+	}
+	return ""
+}
+
+func isSupportedHook(name string) bool {
+	switch name {
+	case "useState", "useReducer", "useId", "useContext", "useOptimistic", "useActionState", "useRef", "useMemo", "useCallback", "useEffect":
+		return true
+	}
+	return false
+}
+
+// FindTopLevelHooks parses a component function body via official TypeScript/tsc AST
+// and returns all direct top-level React hook declarations and useEffect calls.
+func FindTopLevelHooks(body string) []HookCall {
+	const prefix = "function _(){"
+	wrapped := prefix + body + "}"
+	sf := Parse("__nn_body.tsx", wrapped, ScriptKindTSX)
+	if sf == nil || sf.Statements == nil || len(sf.Statements.Nodes) == 0 {
+		return nil
+	}
+	fn := sf.Statements.Nodes[0]
+	if fn.Kind != KindFunctionDeclaration || fn.AsFunctionDeclaration().Body == nil {
+		return nil
+	}
+	block := fn.AsFunctionDeclaration().Body.AsBlock()
+	if block == nil || block.Statements == nil {
+		return nil
+	}
+
+	var out []HookCall
+	off := len(prefix)
+	for _, stmt := range block.Statements.Nodes {
+		switch stmt.Kind {
+		case KindVariableStatement:
+			vs := stmt.AsVariableStatement()
+			if vs.DeclarationList == nil {
+				continue
+			}
+			dl := vs.DeclarationList.AsVariableDeclarationList()
+			if dl.Declarations == nil || len(dl.Declarations.Nodes) != 1 {
+				continue
+			}
+			vd := dl.Declarations.Nodes[0].AsVariableDeclaration()
+			if vd.Name() == nil || vd.Initializer == nil {
+				continue
+			}
+			init := UnwrapParens(vd.Initializer)
+			if init.Kind != KindCallExpression {
+				continue
+			}
+			ce := init.AsCallExpression()
+			hook := extractHookName(ce.Expression)
+			if !isSupportedHook(hook) || hook == "useEffect" {
+				continue
+			}
+			var bindings []string
+			switch vd.Name().Kind {
+			case KindIdentifier:
+				bindings = []string{vd.Name().Text()}
+			case ast.KindArrayBindingPattern:
+				abp := vd.Name().AsBindingPattern()
+				if abp.Elements != nil {
+					for _, el := range abp.Elements.Nodes {
+						if el.Kind == ast.KindBindingElement {
+							be := el.AsBindingElement()
+							if be.Name() != nil && be.Name().Kind == KindIdentifier {
+								bindings = append(bindings, be.Name().Text())
+							} else {
+								bindings = append(bindings, "")
+							}
+						} else {
+							bindings = append(bindings, "")
+						}
+					}
+				}
+			default:
+				continue
+			}
+			s, e := NodeSpan(sf, stmt)
+			s -= off
+			e -= off
+			if s < 0 || e > len(body) || s >= e {
+				continue
+			}
+			hc := buildHookCall(sf, s, e, hook, bindings, ce)
+			out = append(out, hc)
+
+		case KindExpressionStatement:
+			ex := UnwrapParens(stmt.AsExpressionStatement().Expression)
+			if ex == nil || ex.Kind != KindCallExpression {
+				continue
+			}
+			ce := ex.AsCallExpression()
+			if extractHookName(ce.Expression) != "useEffect" {
+				continue
+			}
+			s, e := NodeSpan(sf, stmt)
+			s -= off
+			e -= off
+			if s < 0 || e > len(body) || s >= e {
+				continue
+			}
+			hc := buildHookCall(sf, s, e, "useEffect", nil, ce)
+			out = append(out, hc)
+		}
+	}
+	return out
+}
+
+func buildHookCall(sf *SourceFile, start, end int, hook string, bindings []string, ce *ast.CallExpression) HookCall {
+	hc := HookCall{
+		Start:    start,
+		End:      end,
+		Hook:     hook,
+		Bindings: bindings,
+	}
+	if ce.Arguments != nil {
+		for _, a := range ce.Arguments.Nodes {
+			hc.Args = append(hc.Args, NodeText(sf, a))
+		}
+		if len(ce.Arguments.Nodes) >= 1 {
+			first := UnwrapParens(ce.Arguments.Nodes[0])
+			if first.Kind == KindArrowFunction || first.Kind == KindFunctionExpression {
+				hc.FirstArgIsFunc = true
+			}
+			if first.Kind == KindArrowFunction {
+				af := first.AsArrowFunction()
+				if af.Body != nil {
+					if af.Body.Kind == ast.KindBlock {
+						hc.IsBlock = true
+						bs, be := NodeSpan(sf, af.Body)
+						src := sf.Text()
+						if bs >= 0 && be <= len(src) && be-bs >= 2 {
+							hc.ArrowBody = strings.TrimSpace(src[bs+1 : be-1])
+						}
+					} else {
+						hc.ArrowBody = NodeText(sf, af.Body)
+					}
+				}
+			}
+		}
+		if len(ce.Arguments.Nodes) >= 2 && ce.Arguments.Nodes[1].Kind == KindArrayLiteralExpression {
+			hc.HasDeps = true
+			hc.DepText = NodeText(sf, ce.Arguments.Nodes[1])
+			arr := ce.Arguments.Nodes[1].AsArrayLiteralExpression()
+			if arr.Elements != nil {
+				for _, el := range arr.Elements.Nodes {
+					ForEachNode(el, func(n *Node) bool {
+						if n.Kind == KindIdentifier {
+							hc.DepNames = append(hc.DepNames, n.Text())
+						}
+						return true
+					})
+				}
+			}
+		}
+	}
+	return hc
+}
+
+// FindBodyReturn locates the last direct top-level ReturnStatement in a function body AST.
+// Returns byte offsets within body for the return statement and its expression.
+func FindBodyReturn(body string) (kwStart, exprStart, exprEnd int, exprText string, ok bool) {
+	const prefix = "function _(){"
+	wrapped := prefix + body + "}"
+	sf := Parse("__nn_ret.tsx", wrapped, ScriptKindTSX)
+	if sf == nil || sf.Statements == nil || len(sf.Statements.Nodes) == 0 {
+		return 0, 0, 0, "", false
+	}
+	fn := sf.Statements.Nodes[0]
+	if fn.Kind != KindFunctionDeclaration || fn.AsFunctionDeclaration().Body == nil {
+		return 0, 0, 0, "", false
+	}
+	block := fn.AsFunctionDeclaration().Body.AsBlock()
+	if block == nil || block.Statements == nil {
+		return 0, 0, 0, "", false
+	}
+	off := len(prefix)
+	for i := len(block.Statements.Nodes) - 1; i >= 0; i-- {
+		stmt := block.Statements.Nodes[i]
+		if stmt.Kind == KindReturnStatement {
+			ret := stmt.AsReturnStatement()
+			if ret.Expression == nil {
+				return 0, 0, 0, "", false
+			}
+			ks, _ := NodeSpan(sf, stmt)
+			es, ee := NodeSpan(sf, ret.Expression)
+			ks -= off
+			es -= off
+			ee -= off
+			if ks < 0 || ee > len(body) || es > ee {
+				return 0, 0, 0, "", false
+			}
+			return ks, es, ee, NodeText(sf, ret.Expression), true
+		}
+	}
+	return 0, 0, 0, "", false
+}
+
+// RewriteBodyIdentifiers parses a full TSX function body via official TypeScript/tsc AST
+// and rewrites bare signal/memo/prop identifier reads while strictly respecting JS/TS scopes,
+// variable declarations, object keys, member accesses, JSX tag/attribute names, and shadowed params.
+func RewriteBodyIdentifiers(body string, signals map[string]string, memos map[string]bool, propsMap map[string]string, propName string, skipDecls map[string]bool, propKeys ...map[string]string) string {
+	var pk map[string]string
+	if len(propKeys) > 0 {
+		pk = propKeys[0]
+	}
+	if len(signals) == 0 && len(memos) == 0 && len(propsMap) == 0 {
+		return body
+	}
+	const prefix = "function _(){"
+	wrapped := prefix + body + "}"
+	sf := Parse("__nn_body_rw.tsx", wrapped, ScriptKindTSX)
+	if sf == nil || sf.Statements == nil || len(sf.Statements.Nodes) == 0 {
+		return body
+	}
+	fn := sf.Statements.Nodes[0]
+	if fn.Kind != KindFunctionDeclaration || fn.AsFunctionDeclaration().Body == nil {
+		return body
+	}
+
+	var edits []TextEdit
+	var walk func(n *Node, shadowed map[string]bool)
+	walk = func(n *Node, shadowed map[string]bool) {
+		if n == nil || ast.IsTypeNode(n) || n.Kind == ast.KindInterfaceDeclaration || n.Kind == ast.KindTypeAliasDeclaration || n.Kind == ast.KindPropertySignature || n.Kind == ast.KindMethodSignature {
+			return
+		}
+		switch n.Kind {
+		case KindArrowFunction:
+			af := n.AsArrowFunction()
+			next := copyBoolMap(shadowed)
+			addParamsToScope(af.Parameters, next)
+			walk(af.Body, next)
+			return
+		case KindFunctionExpression:
+			fe := n.AsFunctionExpression()
+			next := copyBoolMap(shadowed)
+			if fe.Name() != nil && fe.Name().Kind == KindIdentifier {
+				next[fe.Name().Text()] = true
+			}
+			addParamsToScope(fe.Parameters, next)
+			walk(fe.Body, next)
+			return
+		case KindFunctionDeclaration:
+			fd := n.AsFunctionDeclaration()
+			next := copyBoolMap(shadowed)
+			if fd.Name() != nil && fd.Name().Kind == KindIdentifier {
+				next[fd.Name().Text()] = true
+			}
+			addParamsToScope(fd.Parameters, next)
+			walk(fd.Body, next)
+			return
+		case KindVariableDeclaration:
+			vd := n.AsVariableDeclaration()
+			if vd.Name() != nil && vd.Name().Kind == KindIdentifier && skipDecls[vd.Name().Text()] {
+				// Do not rewrite generated signal/setter/effect declarations (e.g. `const x = { v: ..., s: new Set() }`).
+				return
+			}
+			walk(vd.Initializer, shadowed)
+			return
+		case ast.KindCatchClause:
+			cc := n.AsCatchClause()
+			next := copyBoolMap(shadowed)
+			if cc.VariableDeclaration != nil && cc.VariableDeclaration.AsVariableDeclaration().Name() != nil {
+				addBindingToScope(cc.VariableDeclaration.AsVariableDeclaration().Name(), next)
+			}
+			walk(cc.Block, next)
+			return
+		case KindPropertyAccess:
+			walk(n.AsPropertyAccessExpression().Expression, shadowed)
+			return
+		case KindPropertyAssignment:
+			walk(n.AsPropertyAssignment().Initializer, shadowed)
+			return
+		case KindJsxAttribute:
+			walk(n.AsJsxAttribute().Initializer, shadowed)
+			return
+		case KindJsxSelfClosingElement:
+			walk(n.AsJsxSelfClosingElement().Attributes, shadowed)
+			return
+		case ast.KindJsxOpeningElement:
+			walk(n.AsJsxOpeningElement().Attributes, shadowed)
+			return
+		case ast.KindJsxClosingElement:
+			return
+		case KindShorthandProperty:
+			sp := n.AsShorthandPropertyAssignment()
+			if sp.Name() != nil {
+				name := sp.Name().Text()
+				if !shadowed[name] {
+					if repl, ok := identReplacement(name, signals, memos, propsMap, pk, propName); ok {
+						s, e := NodeSpan(sf, sp.Name())
+						edits = append(edits, TextEdit{Start: s, End: e, Text: name + ": " + repl})
+					}
+				}
+			}
+			return
+		case KindCallExpression:
+			ce := n.AsCallExpression()
+			if ce.Expression != nil && ce.Expression.Kind == KindIdentifier && memos[ce.Expression.Text()] && (ce.Arguments == nil || len(ce.Arguments.Nodes) == 0) {
+				return
+			}
+		case KindIdentifier:
+			name := n.Text()
+			if shadowed[name] {
+				return
+			}
+			if repl, ok := identReplacement(name, signals, memos, propsMap, pk, propName); ok {
+				s, e := NodeSpan(sf, n)
+				edits = append(edits, TextEdit{Start: s, End: e, Text: repl})
+			}
+			return
+		}
+		n.ForEachChild(func(ch *Node) bool {
+			walk(ch, shadowed)
+			return false
+		})
+	}
+	walk(fn.AsFunctionDeclaration().Body, map[string]bool{})
+	res := ApplyEdits(wrapped, edits)
+	if len(res) >= len(prefix)+1 && strings.HasPrefix(res, prefix) && strings.HasSuffix(res, "}") {
+		return res[len(prefix) : len(res)-1]
+	}
+	return body
+}
+
+func addParamsToScope(params *ast.NodeList, scope map[string]bool) {
+	if params == nil {
+		return
+	}
+	for _, p := range params.Nodes {
+		if p.Kind == ast.KindParameter && p.Name() != nil {
+			addBindingToScope(p.Name(), scope)
+		}
+	}
+}
+
+// ParseDiag represents a TypeScript parser diagnostic on transformed output.
+type ParseDiag struct {
+	Line    int
+	Message string
+}
+
+// ParseTSDiagnostics parses transformed code as strict TypeScript (ScriptKindTS, no JSX)
+// and returns any syntax diagnostics with 1-based line numbers.
+func ParseTSDiagnostics(filename, code string) []ParseDiag {
+	sf := Parse(filename, code, ScriptKindTS)
+	if sf == nil {
+		return nil
+	}
+	diags := sf.Diagnostics()
+	if len(diags) == 0 {
+		return nil
+	}
+	out := make([]ParseDiag, 0, len(diags))
+	for _, d := range diags {
+		pos := d.Pos()
+		if pos < 0 {
+			pos = 0
+		}
+		if pos > len(code) {
+			pos = len(code)
+		}
+		line := 1 + strings.Count(code[:pos], "\n")
+		out = append(out, ParseDiag{
+			Line:    line,
+			Message: d.String(),
+		})
+	}
+	return out
+}
+
+// TypeDiag represents a strict TypeScript semantic diagnostic from Microsoft's native Go type checker.
+type TypeDiag struct {
+	File    string
+	Line    int
+	Code    int32
+	Message string
+}
+
+// TypeCheckStrict runs Microsoft's official native Go TypeScript type checker (`tsgo`)
+// in strict mode (`strict`, `noImplicitAny`, `strictNullChecks`) over the given staged `.ts` files.
+// Zero Node.js or external `tsc` process required.
+func TypeCheckStrict(rootDir string, files []string) []TypeDiag {
+	if len(files) == 0 {
+		return nil
+	}
+	root := tspath.NormalizePath(filepath.ToSlash(rootDir))
+	rootedFiles := make([]tspath.RootedFilePath, 0, len(files))
+	for _, f := range files {
+		rootedFiles = append(rootedFiles, tspath.RootedFilePath(tspath.NormalizePath(filepath.ToSlash(f))))
+	}
+	opts := &core.CompilerOptions{
+		Strict:                   core.TSTrue,
+		NoImplicitAny:            core.TSTrue,
+		StrictNullChecks:         core.TSTrue,
+		NoEmit:                   core.TSTrue,
+		SkipLibCheck:             core.TSTrue,
+		Target:                   core.ScriptTargetES2022,
+		Module:                   core.ModuleKindESNext,
+		ModuleResolution:         core.ModuleResolutionKindBundler,
+		AllowImportingTsExtensions: core.TSTrue,
+		Lib:                      []string{"lib.es2022.d.ts", "lib.dom.d.ts"},
+	}
+	fs := bundled.WrapFS(osvfs.FS())
+	cfg := tsoptions.NewParsedCommandLine(opts, rootedFiles, nil, tspath.RootedDirectoryPath(root), fs.CaseSensitivity())
+	host := tscompiler.NewCompilerHost(fs, bundled.LibPath(), nil, nil, nil)
+	prog, err := tscompiler.NewProgram(context.Background(), tscompiler.ProgramOptions{
+		Config: cfg,
+		Host:   host,
+	})
+	if err != nil || prog == nil {
+		return nil
+	}
+	var out []TypeDiag
+	for _, rf := range rootedFiles {
+		sf := prog.GetSourceFile(rf)
+		if sf == nil || sf.IsDeclarationFile {
+			continue
+		}
+		text := sf.Text()
+		for _, d := range prog.GetSemanticDiagnostics(context.Background(), sf) {
+			// Skip external unresolved module specifiers (TS2307) when checking isolated stage dirs.
+			if d.Code() == 2307 {
+				continue
+			}
+			pos := d.Pos()
+			if pos < 0 {
+				pos = 0
+			}
+			if pos > len(text) {
+				pos = len(text)
+			}
+			line := 1 + strings.Count(text[:pos], "\n")
+			out = append(out, TypeDiag{
+				File:    string(rf),
+				Line:    line,
+				Code:    d.Code(),
+				Message: d.String(),
+			})
+		}
+	}
+	return out
+}
+
+func addBindingToScope(n *Node, scope map[string]bool) {
+	if n == nil {
+		return
+	}
+	switch n.Kind {
+	case KindIdentifier:
+		scope[n.Text()] = true
+	case ast.KindObjectBindingPattern, ast.KindArrayBindingPattern:
+		bp := n.AsBindingPattern()
+		if bp.Elements != nil {
+			for _, el := range bp.Elements.Nodes {
+				if el.Kind == ast.KindBindingElement {
+					addBindingToScope(el.AsBindingElement().Name(), scope)
+				}
+			}
+		}
+	}
+}
+
+// ExportedNames returns whether sf has a default export and the deduplicated list
+// of named value exports using Microsoft's official TypeScript/tsc AST.
+func ExportedNames(sf *SourceFile) (hasDefault bool, named []string) {
+	if sf == nil || sf.Statements == nil {
+		return false, nil
+	}
+	seen := map[string]bool{}
+	add := func(name string) {
+		if name == "" || name == "default" || seen[name] {
+			return
+		}
+		seen[name] = true
+		named = append(named, name)
+	}
+	for _, stmt := range sf.Statements.Nodes {
+		switch stmt.Kind {
+		case ast.KindExportAssignment:
+			hasDefault = true
+		case KindFunctionDeclaration:
+			if HasModifier(stmt, KindExportKeyword) {
+				if HasModifier(stmt, KindDefaultKeyword) {
+					hasDefault = true
+				} else if fn := stmt.AsFunctionDeclaration(); fn.Name() != nil {
+					add(fn.Name().Text())
+				}
+			}
+		case ast.KindClassDeclaration:
+			if HasModifier(stmt, KindExportKeyword) {
+				if HasModifier(stmt, KindDefaultKeyword) {
+					hasDefault = true
+				} else if cd := stmt.AsClassDeclaration(); cd.Name() != nil {
+					add(cd.Name().Text())
+				}
+			}
+		case KindVariableStatement:
+			if HasModifier(stmt, KindExportKeyword) {
+				vs := stmt.AsVariableStatement()
+				if vs.DeclarationList != nil {
+					dl := vs.DeclarationList.AsVariableDeclarationList()
+					if dl.Declarations != nil {
+						for _, d := range dl.Declarations.Nodes {
+							vd := d.AsVariableDeclaration()
+							if vd.Name() != nil {
+								scope := map[string]bool{}
+								addBindingToScope(vd.Name(), scope)
+								for k := range scope {
+									add(k)
+								}
+							}
+						}
+					}
+				}
+			}
+		case ast.KindExportDeclaration:
+			ed := stmt.AsExportDeclaration()
+			if ed.IsTypeOnly {
+				continue
+			}
+			if ed.ExportClause != nil && ed.ExportClause.Kind == ast.KindNamedExports {
+				ne := ed.ExportClause.AsNamedExports()
+				if ne.Elements != nil {
+					for _, el := range ne.Elements.Nodes {
+						es := el.AsExportSpecifier()
+						if es.IsTypeOnly {
+							continue
+						}
+						if es.Name() != nil {
+							name := es.Name().Text()
+							if name == "default" {
+								hasDefault = true
+							} else {
+								add(name)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return hasDefault, named
+}
+
+// BodyDirectiveSpan checks if a function declaration's first body statement is a
+// string-literal directive matching target (e.g. "use cache"), returning its span.
+func BodyDirectiveSpan(sf *SourceFile, fnNode *Node, target string) (int, int, bool) {
+	if sf == nil || fnNode == nil {
+		return 0, 0, false
+	}
+	var body *Node
+	switch fnNode.Kind {
+	case KindFunctionDeclaration:
+		body = fnNode.AsFunctionDeclaration().Body
+	case KindVariableStatement:
+		vs := fnNode.AsVariableStatement()
+		if vs.DeclarationList != nil {
+			dl := vs.DeclarationList.AsVariableDeclarationList()
+			if dl.Declarations != nil && len(dl.Declarations.Nodes) == 1 {
+				init := UnwrapParens(dl.Declarations.Nodes[0].AsVariableDeclaration().Initializer)
+				if init != nil && init.Kind == KindArrowFunction {
+					body = init.AsArrowFunction().Body
+				}
+			}
+		}
+	}
+	if body == nil || body.Kind != ast.KindBlock {
+		return 0, 0, false
+	}
+	blk := body.AsBlock()
+	if blk.Statements == nil || len(blk.Statements.Nodes) == 0 {
+		return 0, 0, false
+	}
+	first := blk.Statements.Nodes[0]
+	if first.Kind != KindExpressionStatement {
+		return 0, 0, false
+	}
+	expr := first.AsExpressionStatement().Expression
+	if expr == nil || expr.Kind != KindStringLiteral {
+		return 0, 0, false
+	}
+	if expr.AsStringLiteral().Text != target {
+		return 0, 0, false
+	}
+	s, e := NodeSpan(sf, first)
+	return s, e, true
+}
+
+// LocalFontSrc describes a single font file entry inside `localFont({ src })`.
+type LocalFontSrc struct {
+	Path   string
+	Weight string
+	Style  string
+}
+
+// LocalFontCall describes a parsed `next/font/local` call extracted via the official TS AST.
+type LocalFontCall struct {
+	Src                []LocalFontSrc
+	Variable           string
+	Weight             string
+	Style              string
+	Display            string
+	Preload            bool
+	Fallback           []string
+	AdjustFontFallback string
+}
+
+// ExtractLocalFonts finds all `localFont({ ... })` calls in sf where the callee was imported
+// from `"next/font/local"`, using Microsoft's official TypeScript/tsc AST.
+func ExtractLocalFonts(sf *SourceFile) []LocalFontCall {
+	if sf == nil || sf.Statements == nil {
+		return nil
+	}
+	callees := map[string]bool{}
+	for _, imp := range ExtractImports(sf) {
+		if imp.Specifier == "next/font/local" && imp.DefaultName != "" {
+			callees[imp.DefaultName] = true
+		}
+	}
+	if len(callees) == 0 {
+		return nil
+	}
+
+	propName := func(n *Node) string {
+		if n == nil {
+			return ""
+		}
+		switch n.Kind {
+		case KindIdentifier:
+			return n.AsIdentifier().Text
+		case KindStringLiteral:
+			return n.AsStringLiteral().Text
+		}
+		return ""
+	}
+	strVal := func(n *Node) (string, bool) {
+		n = UnwrapParens(n)
+		if n != nil && n.Kind == KindStringLiteral {
+			return n.AsStringLiteral().Text, true
+		}
+		return "", false
+	}
+
+	var out []LocalFontCall
+	var walk func(n *Node)
+	walk = func(n *Node) {
+		if n == nil {
+			return
+		}
+		if n.Kind == KindCallExpression {
+			ce := n.AsCallExpression()
+			callee := UnwrapParens(ce.Expression)
+			if callee != nil && callee.Kind == KindIdentifier && callees[callee.AsIdentifier().Text] {
+				if ce.Arguments != nil && len(ce.Arguments.Nodes) > 0 {
+					arg := UnwrapParens(ce.Arguments.Nodes[0])
+					if arg != nil && arg.Kind == ast.KindObjectLiteralExpression {
+						obj := arg.AsObjectLiteralExpression()
+						spec := LocalFontCall{
+							Display: "swap",
+							Preload: true,
+						}
+						var rawSrc *Node
+						if obj.Properties != nil {
+							for _, p := range obj.Properties.Nodes {
+								if p.Kind != ast.KindPropertyAssignment {
+									continue
+								}
+								pa := p.AsPropertyAssignment()
+								k := propName(pa.Name())
+								init := UnwrapParens(pa.Initializer)
+								switch k {
+								case "src":
+									rawSrc = init
+								case "variable":
+									if s, ok := strVal(init); ok {
+										spec.Variable = s
+									}
+								case "weight":
+									if s, ok := strVal(init); ok {
+										spec.Weight = s
+									}
+								case "style":
+									if s, ok := strVal(init); ok {
+										spec.Style = s
+									}
+								case "display":
+									if s, ok := strVal(init); ok && s != "" {
+										spec.Display = s
+									}
+								case "preload":
+									if init != nil && init.Kind == ast.KindFalseKeyword {
+										spec.Preload = false
+									} else if init != nil && init.Kind == ast.KindTrueKeyword {
+										spec.Preload = true
+									}
+								case "adjustFontFallback":
+									if s, ok := strVal(init); ok {
+										spec.AdjustFontFallback = s
+									}
+								case "fallback":
+									if init != nil && init.Kind == ast.KindArrayLiteralExpression {
+										arr := init.AsArrayLiteralExpression()
+										if arr.Elements != nil {
+											for _, el := range arr.Elements.Nodes {
+												if s, ok := strVal(el); ok {
+													spec.Fallback = append(spec.Fallback, s)
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+						if rawSrc != nil {
+							if s, ok := strVal(rawSrc); ok {
+								spec.Src = append(spec.Src, LocalFontSrc{
+									Path:   s,
+									Weight: spec.Weight,
+									Style:  spec.Style,
+								})
+							} else if rawSrc.Kind == ast.KindArrayLiteralExpression {
+								arr := rawSrc.AsArrayLiteralExpression()
+								if arr.Elements != nil {
+									for _, el := range arr.Elements.Nodes {
+										el = UnwrapParens(el)
+										if el == nil || el.Kind != ast.KindObjectLiteralExpression {
+											continue
+										}
+										var entry LocalFontSrc
+										entry.Weight = spec.Weight
+										entry.Style = spec.Style
+										eObj := el.AsObjectLiteralExpression()
+										if eObj.Properties != nil {
+											for _, ep := range eObj.Properties.Nodes {
+												if ep.Kind != ast.KindPropertyAssignment {
+													continue
+												}
+												epa := ep.AsPropertyAssignment()
+												ek := propName(epa.Name())
+												switch ek {
+												case "path":
+													if s, ok := strVal(epa.Initializer); ok {
+														entry.Path = s
+													}
+												case "weight":
+													if s, ok := strVal(epa.Initializer); ok {
+														entry.Weight = s
+													}
+												case "style":
+													if s, ok := strVal(epa.Initializer); ok {
+														entry.Style = s
+													}
+												}
+											}
+										}
+										if entry.Path != "" {
+											spec.Src = append(spec.Src, entry)
+										}
+									}
+								}
+							}
+						}
+						if len(spec.Src) > 0 {
+							out = append(out, spec)
+						}
+					}
+				}
+			}
+		}
+		n.ForEachChild(func(child *Node) bool {
+			walk(child)
+			return false
+		})
+	}
+	for _, stmt := range sf.Statements.Nodes {
+		walk(stmt)
+	}
+	return out
+}
+
+// DerivedConst describes a top-level `const name = expr;` inside a component body
+// whose initializer is a non-function, non-JSX expression that may depend on state signals.
+type DerivedConst struct {
+	Name  string
+	Init  string
+	Start int
+	End   int
+}
+
+// FindDerivedConsts returns all top-level single-binding `const name = expr;` statements
+// in a component body (excluding functions, arrows, classes, await, and JSX literals)
+// using Microsoft's official TypeScript/tsc AST.
+func FindDerivedConsts(body string) []DerivedConst {
+	prefix := "function __ncc_body__() {\n"
+	wrapped := prefix + body + "\n}"
+	sf := ParseFile("body.tsx", wrapped)
+	if sf == nil || sf.Statements == nil || len(sf.Statements.Nodes) == 0 {
+		return nil
+	}
+	fn := sf.Statements.Nodes[0]
+	if fn.Kind != KindFunctionDeclaration {
+		return nil
+	}
+	blk := fn.AsFunctionDeclaration().Body
+	if blk == nil || blk.Kind != ast.KindBlock {
+		return nil
+	}
+	stmts := blk.AsBlock().Statements
+	if stmts == nil {
+		return nil
+	}
+	var out []DerivedConst
+	for _, st := range stmts.Nodes {
+		if st.Kind != KindVariableStatement {
+			continue
+		}
+		vs := st.AsVariableStatement()
+		if vs.DeclarationList == nil {
+			continue
+		}
+		dl := vs.DeclarationList.AsVariableDeclarationList()
+		if dl.Flags&ast.NodeFlagsConst == 0 || dl.Declarations == nil || len(dl.Declarations.Nodes) != 1 {
+			continue
+		}
+		vd := dl.Declarations.Nodes[0].AsVariableDeclaration()
+		if vd.Name() == nil || vd.Name().Kind != KindIdentifier || vd.Initializer == nil {
+			continue
+		}
+		init := UnwrapParens(vd.Initializer)
+		switch init.Kind {
+		case KindArrowFunction, KindFunctionExpression, ast.KindClassExpression, ast.KindAwaitExpression,
+			KindJsxElement, KindJsxSelfClosingElement, KindJsxFragment:
+			continue
+		}
+		s, e := NodeSpan(sf, st)
+		is, ie := NodeSpan(sf, vd.Initializer)
+		s -= len(prefix)
+		e -= len(prefix)
+		is -= len(prefix)
+		ie -= len(prefix)
+		if s < 0 || e > len(body) || is < 0 || ie > len(body) || s >= e || is >= ie {
+			continue
+		}
+		out = append(out, DerivedConst{
+			Name:  vd.Name().AsIdentifier().Text,
+			Init:  body[is:ie],
+			Start: s,
+			End:   e,
+		})
+	}
+	return out
+}
+
+// IsPureAOTComponent reports whether a component body is safe to lower into a
+// setup-once Flat State Tree ($T) AOT component using Microsoft's official TS AST.
+// Returns false when the body:
+//   - calls any hook other than the built-in lowered hooks (e.g. custom hooks like
+//     useBudgets/useTenant/useToast/Zustand, or useContext/useLayoutEffect/use/useSearchParams)
+//   - has more than one top-level return statement (early conditional returns)
+func IsPureAOTComponent(body string) bool {
+	prefix := "function __ncc_body__() {\n"
+	wrapped := prefix + body + "\n}"
+	sf := ParseFile("body.tsx", wrapped)
+	if sf == nil || sf.Statements == nil || len(sf.Statements.Nodes) == 0 {
+		return false
+	}
+	fn := sf.Statements.Nodes[0]
+	if fn.Kind != KindFunctionDeclaration {
+		return false
+	}
+	blk := fn.AsFunctionDeclaration().Body
+	if blk == nil || blk.Kind != ast.KindBlock || blk.AsBlock().Statements == nil {
+		return false
+	}
+
+	builtInAOTHooks := map[string]bool{
+		"useState":       true,
+		"useReducer":     true,
+		"useEffect":      true,
+		"useMemo":        true,
+		"useCallback":    true,
+		"useRef":         true,
+		"useId":          true,
+		"useOptimistic":  true,
+		"useActionState": true,
+	}
+
+	isHookName := func(name string) bool {
+		if name == "use" {
+			return true
+		}
+		return len(name) > 3 && strings.HasPrefix(name, "use") && name[3] >= 'A' && name[3] <= 'Z'
+	}
+
+	// Walk body without descending into nested functions/arrows/classes.
+	returnCount := 0
+	pure := true
+	var walk func(n *Node)
+	walk = func(n *Node) {
+		if n == nil || !pure {
+			return
+		}
+		switch n.Kind {
+		case KindFunctionDeclaration, KindFunctionExpression, KindArrowFunction, ast.KindClassDeclaration, ast.KindClassExpression:
+			return
+		case KindReturnStatement:
+			returnCount++
+			if returnCount > 1 {
+				pure = false
+				return
+			}
+		case KindCallExpression:
+			callee := UnwrapParens(n.AsCallExpression().Expression)
+			if callee != nil {
+				if callee.Kind == KindIdentifier {
+					name := callee.AsIdentifier().Text
+					if isHookName(name) && !builtInAOTHooks[name] {
+						pure = false
+						return
+					}
+				} else if callee.Kind == ast.KindPropertyAccessExpression {
+					pa := callee.AsPropertyAccessExpression()
+					if pa.Name() != nil {
+						name := pa.Name().Text()
+						if isHookName(name) && !builtInAOTHooks[name] {
+							pure = false
+							return
+						}
+					}
+				}
+			}
+		}
+		n.ForEachChild(func(child *Node) bool {
+			if !pure {
+				return true
+			}
+			walk(child)
+			return false
+		})
+	}
+	for _, st := range blk.AsBlock().Statements.Nodes {
+		walk(st)
+		if !pure {
+			return false
+		}
+	}
+	return pure && returnCount == 1
+}

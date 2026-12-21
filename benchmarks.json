@@ -1,0 +1,218 @@
+{
+  "env": {
+    "generatedAt": "2026-12-20T19:12:16.351Z",
+    "platform": "win32 x64",
+    "cpu": "AMD Ryzen 7 7700 8-Core Processor              ",
+    "cpuCores": 16,
+    "nodeVersion": "v22.17.0",
+    "goVersion": "go version go1.27.4 windows/amd64"
+  },
+  "results": [
+    {
+      "name": "website",
+      "label": "Native Next Marketing Site",
+      "repo": "(local) website/",
+      "meta": {
+        "nextVersion": "^16.0.0",
+        "reactVersion": "^19.0.0",
+        "commit": "local",
+        "tsFiles": 13
+      },
+      "next": {
+        "ok": true,
+        "exitCode": 0,
+        "ms": 12974,
+        "tail": "✓ Generating static pages using 6 workers (5/5) in 141ms\n  Finalizing page optimization ...\nRoute (app)\n┌ ○ /\n├ ○ /_not-found\n├ ○ /docs\n└ ○ /support\n○  (Static)  prerendered as static content",
+        "static": {
+          "jsCount": 13,
+          "jsRawBytes": 609056,
+          "jsGzipBytes": 189719,
+          "cssCount": 1,
+          "cssRawBytes": 23309,
+          "cssGzipBytes": 5348,
+          "fontCount": 3,
+          "fontRawBytes": 126368
+        }
+      },
+      "ncc": {
+        "ok": true,
+        "exitCode": 0,
+        "ms": 645,
+        "tail": "[warning] TS2347 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-2270503002/src/components/geist/CustomScrollbar.ts:9): Untyped function calls may not accept type arguments.\n[warning] TS2347 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-2270503002/src/components/geist/CustomScrollbar.ts:10): Untyped function calls may not accept type arguments.\n[warning] TS2347 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-2270503002/src/components/geist/CustomScrollbar.ts:11): Untyped function calls may not accept type arguments.\n[warning] TS2694 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-2270503002/src/components/geist/CustomScrollbar.ts:91): Namespace 'React' has no exported member 'PointerEvent'.\n[warning] TS2694 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-2270503002/src/components/geist/CustomScrollbar.ts:104): Namespace 'React' has no exported member 'PointerEvent'.\n[warning] TS2694 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-2270503002/src/components/geist/CustomScrollbar.ts:121): Namespace 'React' has no exported member 'PointerEvent'.\n[warning] TS2339 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-2270503002/src/components/geist/CustomScrollbar.ts:140): Property 'clientY' does not exist on type 'MouseEvent<HTMLDivElement>'.\n[warning] TS2872 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-2270503002/src/components/geist/SupportMatrix.ts:73): This kind of expression is always truthy.",
+        "static": {
+          "jsCount": 20,
+          "jsRawBytes": 75655,
+          "jsGzipBytes": 29655,
+          "cssCount": 2,
+          "cssRawBytes": 39964,
+          "cssGzipBytes": 9702,
+          "fontCount": 1,
+          "fontRawBytes": 71196
+        }
+      }
+    },
+    {
+      "name": "next-shadcn-admin-dashboard",
+      "label": "arhamkhnz/next-shadcn-admin-dashboard",
+      "repo": "https://github.com/arhamkhnz/next-shadcn-admin-dashboard",
+      "meta": {
+        "nextVersion": "16.5.3",
+        "reactVersion": "^19.3.1",
+        "commit": "fe2ab2e",
+        "tsFiles": 360
+      },
+      "next": {
+        "ok": true,
+        "exitCode": 0,
+        "ms": 37171,
+        "tail": "├ ○ /opengraph-image.png\n├ ○ /robots.txt\n├ ○ /sitemap.xml\n├ ○ /twitter-image.png\n└ ○ /unauthorized\n○  (Static)   prerendered as static content\n●  (SSG)      prerendered as static HTML (uses generateStaticParams)\nƒ  (Dynamic)  server-rendered on demand",
+        "static": {
+          "jsCount": 105,
+          "jsRawBytes": 4363190,
+          "jsGzipBytes": 1360206,
+          "cssCount": 4,
+          "cssRawBytes": 605524,
+          "cssGzipBytes": 107268,
+          "fontCount": 97,
+          "fontRawBytes": 2789472
+        }
+      },
+      "ncc": {
+        "ok": true,
+        "exitCode": 0,
+        "ms": 4204,
+        "tail": "[warning] TS2347 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-843356020/src/stores/preferences/preferences-provider.ts:18): Untyped function calls may not accept type arguments.\n[warning] TS2347 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-843356020/src/stores/preferences/preferences-provider.ts:40): Untyped function calls may not accept type arguments.\n[warning] TS7006 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-843356020/src/stores/preferences/preferences-provider.ts:71): Parameter 'state' implicitly has an 'any' type.\n[warning] TS7006 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-843356020/src/stores/preferences/preferences-provider.ts:71): Parameter 'previousState' implicitly has an 'any' type.\n[warning] TS7006 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-843356020/src/stores/preferences/preferences-store.ts:27): Parameter 'set' implicitly has an 'any' type.\n[warning] TS7006 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-843356020/src/stores/preferences/preferences-store.ts:32): Parameter 'key' implicitly has an 'any' type.\n[warning] TS7006 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-843356020/src/stores/preferences/preferences-store.ts:32): Parameter 'value' implicitly has an 'any' type.\n[warning] TS7006 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-843356020/src/stores/preferences/preferences-store.ts:35): Parameter 'state' implicitly has an 'any' type.",
+        "static": {
+          "jsCount": 182,
+          "jsRawBytes": 3161238,
+          "jsGzipBytes": 894709,
+          "cssCount": 5,
+          "cssRawBytes": 1022796,
+          "cssGzipBytes": 146865,
+          "fontCount": 6,
+          "fontRawBytes": 180868
+        }
+      }
+    },
+    {
+      "name": "free-nextjs-admin-dashboard",
+      "label": "TailAdmin/free-nextjs-admin-dashboard",
+      "repo": "https://github.com/TailAdmin/free-nextjs-admin-dashboard",
+      "meta": {
+        "nextVersion": "^16.4.6",
+        "reactVersion": "^19.3.1",
+        "commit": "8075866",
+        "tsFiles": 430
+      },
+      "next": {
+        "ok": true,
+        "exitCode": 0,
+        "ms": 28717,
+        "tail": "(node:25284) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/Native%20Next/tests/free-nextjs-admin-dashboard/postcss.config.js is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to F:\\Native Next\\tests\\free-nextjs-admin-dashboard\\package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)\n(node:21804) [MODULE_TYPELESS_PACKAGE_JSON] Warning: Module type of file:///F:/Native%20Next/tests/free-nextjs-admin-dashboard/postcss.config.js is not specified and it doesn't parse as CommonJS.\nReparsing as ES module because module syntax was detected. This incurs a performance overhead.\nTo eliminate this warning, add \"type\": \"module\" to F:\\Native Next\\tests\\free-nextjs-admin-dashboard\\package.json.\n(Use `node --trace-warnings ...` to show where the warning was created)",
+        "static": {
+          "jsCount": 44,
+          "jsRawBytes": 3004461,
+          "jsGzipBytes": 909597,
+          "cssCount": 3,
+          "cssRawBytes": 334760,
+          "cssGzipBytes": 46927,
+          "fontCount": 2,
+          "fontRawBytes": 46988
+        }
+      },
+      "ncc": {
+        "ok": true,
+        "exitCode": 0,
+        "ms": 2978,
+        "tail": "[warning] TS7031 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-2732479719/src/i18n/request.ts:5): Binding element 'requestLocale' implicitly has an 'any' type.\n[warning] TS7053 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-2732479719/src/icons/gemini.ts:19): Element implicitly has an 'any' type because expression of type 'string' can't be used to index type '{ maskType: string; }'.\n[warning] TS2614 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-2732479719/src/icons/index.ts:1): Module '\"@native-next/react-compat\"' has no exported member 'SVGProps'. Did you mean to use 'import SVGProps from \"@native-next/react-compat\"' instead?\n[warning] TS2347 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-2732479719/src/layout/app-layout/header/index.ts:26): Untyped function calls may not accept type arguments.\n[warning] TS7006 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-2732479719/src/layout/app-layout/header/index.ts:54): Parameter 'e' implicitly has an 'any' type.\n[warning] TS2347 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-2732479719/src/layout/app-layout/sidebar/index.ts:47): Untyped function calls may not accept type arguments.\n[warning] TS7006 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-2732479719/src/layout/app-layout/sidebar/index.ts:59): Parameter 'prevOpenSubmenu' implicitly has an 'any' type.\n[warning] TS7006 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-2732479719/src/layout/header/user-dropdown/index.ts:51): Parameter 'language' implicitly has an 'any' type.",
+        "static": {
+          "jsCount": 128,
+          "jsRawBytes": 3526971,
+          "jsGzipBytes": 1020684,
+          "cssCount": 1,
+          "cssRawBytes": 261194,
+          "cssGzipBytes": 34456,
+          "fontCount": 0,
+          "fontRawBytes": 0
+        }
+      }
+    },
+    {
+      "name": "next-shadcn-dashboard-starter",
+      "label": "Kiranism/next-shadcn-dashboard-starter",
+      "repo": "https://github.com/Kiranism/next-shadcn-dashboard-starter",
+      "meta": {
+        "nextVersion": "16.4.6",
+        "reactVersion": "19.3.0",
+        "commit": "52ff8c1",
+        "tsFiles": 328
+      },
+      "next": {
+        "ok": true,
+        "exitCode": 0,
+        "ms": 37716,
+        "tail": "[@sentry/nextjs] The `tunnelRoute` option is deprecated. Set `tunnel: true` in the browser `Sentry.init` and add `serveTunnelIntegration()` to the server `Sentry.init` instead.\n[@sentry/nextjs - After Production Compile] Warning: No auth token provided. Will not create release. Please set the `authToken` option. You can find information on how to generate a Sentry auth token here: https://docs.sentry.io/api/auth/\n⚠ metadataBase property in metadata export is not set for resolving social open graph or twitter images, using \"http://localhost:3000\". See https://nextjs.org/docs/app/api-reference/functions/generate-metadata#metadatabase\n⚠ metadataBase property in metadata export is not set for resolving social open graph or twitter images, using \"http://localhost:3000\". See https://nextjs.org/docs/app/api-reference/functions/generate-metadata#metadatabase\nTurbopack build encountered 1 warning:\n./\nWarning: Failed to find font override values for font `Google Sans Flex`\nSkipping generating a fallback font.",
+        "static": {
+          "jsCount": 83,
+          "jsRawBytes": 3832501,
+          "jsGzipBytes": 1169446,
+          "cssCount": 2,
+          "cssRawBytes": 340483,
+          "cssGzipBytes": 53269,
+          "fontCount": 83,
+          "fontRawBytes": 1837772
+        }
+      },
+      "ncc": {
+        "ok": true,
+        "exitCode": 0,
+        "ms": 17730,
+        "tail": "[warning] TS7006 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-773312775/src/lib/data-table-parsers.ts:312): Parameter 'index' implicitly has an 'any' type.\n[warning] TS2694 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-773312775/src/lib/data-table-types.ts:13): Namespace 'React' has no exported member 'ComponentType'.\n[warning] TS2694 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-773312775/src/lib/data-table-types.ts:27): Namespace 'React' has no exported member 'ComponentType'.\n[warning] TS2664 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-773312775/src/lib/data-table-types.ts:51): Invalid module name in augmentation, module '@tanstack/react-table' cannot be found.\n[warning] TS2694 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-773312775/src/lib/data-table-utils.ts:130): Namespace 'React' has no exported member 'AriaAttributes'.\n[warning] TS7006 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-773312775/src/lib/data-table-utils.ts:139): Parameter 'row' implicitly has an 'any' type.\n[warning] TS7006 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-773312775/src/lib/data-table-utils.ts:424): Parameter 'value' implicitly has an 'any' type.\n[warning] TS7006 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-773312775/src/lib/query-client.ts:17): Parameter 'query' implicitly has an 'any' type.",
+        "static": {
+          "jsCount": 131,
+          "jsRawBytes": 2660564,
+          "jsGzipBytes": 796450,
+          "cssCount": 1,
+          "cssRawBytes": 273934,
+          "cssGzipBytes": 41581,
+          "fontCount": 0,
+          "fontRawBytes": 0
+        }
+      }
+    },
+    {
+      "name": "next16-commerce",
+      "label": "aurorascharff/next16-commerce",
+      "repo": "https://github.com/aurorascharff/next16-commerce",
+      "meta": {
+        "nextVersion": "16.5.0-canary.3",
+        "reactVersion": "19.2.6",
+        "commit": "cb8a061",
+        "tsFiles": 89
+      },
+      "next": {
+        "ok": false,
+        "exitCode": 1,
+        "ms": 20669,
+        "tail": "  digest: '2806660162'\n}\nError occurred prerendering page \"/cart\". Read more: https://nextjs.org/docs/messages/prerender-error\n[Error: An error occurred in the Server Components render. The specific message is omitted in production builds to avoid leaking sensitive details. A digest property is included on this error instance which may provide additional details about the nature of the error.] {\n  digest: '42816226'\n}\nExport encountered an error on /(store)/cart/page: /cart, exiting the build.\n⨯ Next.js build worker exited with code: 1 and signal: null",
+        "static": null
+      },
+      "ncc": {
+        "ok": true,
+        "exitCode": 0,
+        "ms": 2604,
+        "tail": "[warning] TS7006 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-790790758/src/features/product/product-queries.ts:225): Parameter 'p' implicitly has an 'any' type.\n[warning] TS7006 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-790790758/src/features/product/product-queries.ts:230): Parameter 'product' implicitly has an 'any' type.\n[warning] TS7006 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-790790758/src/features/user/components/Discounts.ts:24): Parameter 'discount' implicitly has an 'any' type.\n[warning] TS7006 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-790790758/src/features/user/components/Recommendations.ts:24): Parameter 'product' implicitly has an 'any' type.\n[warning] TS7006 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-790790758/src/features/user/components/SavedProducts.ts:24): Parameter 'product' implicitly has an 'any' type.\n[warning] TS2347 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-790790758/src/features/user/components/UserProvider.ts:8): Untyped function calls may not accept type arguments.\n[warning] TS7006 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-790790758/src/features/user/user-queries.ts:94): Parameter 'ud' implicitly has an 'any' type.\n[warning] TS7006 (C:/Users/Mayukh/AppData/Local/Temp/ncc-stage-790790758/src/features/user/user-queries.ts:127): Parameter 'saved' implicitly has an 'any' type.",
+        "static": {
+          "jsCount": 35,
+          "jsRawBytes": 343830,
+          "jsGzipBytes": 123470,
+          "cssCount": 1,
+          "cssRawBytes": 50527,
+          "cssGzipBytes": 9092,
+          "fontCount": 0,
+          "fontRawBytes": 0
+        }
+      }
+    }
+  ]
+}
