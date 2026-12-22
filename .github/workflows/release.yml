@@ -126,10 +126,10 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Download modules & stage official tsgo shim
+      - name: Stage official tsgo shim & download Go modules
         run: |
-          go mod download
           bash scripts/setup_tsgo.sh
+          go mod download
 
       - name: Run unit & integration tests
         run: go test ./cmd/... ./internal/...
