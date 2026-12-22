@@ -29,13 +29,14 @@ const BUILD_ROWS: BuildRow[] = [
     url: "https://github.com/arhamkhnz/next-shadcn-admin-dashboard",
     sha: "fe2ab2e",
     stack: "Next 16.5.3 · React 19.3.1",
-    files: 360,
-    nextBuild: "37.17s",
-    nccBuild: "4.20s",
-    speedup: "8.8×",
-    nextJS: "4,260.9 / 1,328.3 KB",
-    nccJS: "3,087.1 / 873.7 KB",
-    jsDelta: "-27.5% (-34.2% gz)",
+    files: 358,
+    nextBuild: "56.52s",
+    nccBuild: "3.88s",
+    speedup: "14.6×",
+    nextJS: "4,260.9 / 1,326.1 KB",
+    nccJS: "3,126.9 / 872.4 KB",
+    jsDelta: "-26.6% (-34.2% gz)",
+    note: "Warm build: 4.18s vs 12.56s (3.0×). 38/38 concrete routes + 5/5 interactive E2E flows pass.",
   },
   {
     repo: "TailAdmin/free-nextjs-admin-dashboard",
@@ -90,24 +91,28 @@ interface PerfMetric {
 }
 
 const ARHAMKHNZ_PERF: PerfMetric[] = [
-  { metric: "Route JS Decoded", next: "1,381.3 KB (25 reqs)", ncc: "1,074.5 KB (67 reqs)", delta: "-22.2%" },
-  { metric: "V8 Script Exec Time", next: "230.4 ms", ncc: "37.4 ms", delta: "-83.8% (6.2× faster)" },
-  { metric: "JS Heap Used", next: "24.16 MB", ncc: "10.39 MB", delta: "-57.0% (2.3× less)" },
-  { metric: "TTFB", next: "18.4 ms", ncc: "2.8 ms", delta: "-84.8%" },
-  { metric: "FCP", next: "152.0 ms", ncc: "80.0 ms", delta: "-47.4%" },
-  { metric: "LCP", next: "152.0 ms", ncc: "124.0 ms", delta: "-18.4%" },
-  { metric: "DOMContentLoaded / Load", next: "147.7 / 399.4 ms", ncc: "21.3 / 21.3 ms", delta: "-94.7%" },
-  { metric: "Layout + Style Time", next: "88.7 ms", ncc: "121.8 ms", delta: "+37.3%", worse: true },
-  { metric: "CDP DOM Nodes (live + detached)", next: "1,669", ncc: "5,766 (1,815 live)", delta: "+245%", worse: true },
-  { metric: "Console Errors", next: "0", ncc: "0", delta: "0" },
+  { metric: "Route JS Decoded", next: "1,927.9 KB (27 reqs)", ncc: "1,099.3 KB (32 reqs)", delta: "-43.0%" },
+  { metric: "V8 Script Exec Time (/default)", next: "263.7 ms", ncc: "161.1 ms", delta: "-38.9% (1.64× faster)" },
+  { metric: "V8 Script Total (10 routes)", next: "1,446.0 ms", ncc: "597.7 ms", delta: "-58.7% (2.42× faster)" },
+  { metric: "JS Heap Used (/default)", next: "21.80 MB", ncc: "17.01 MB", delta: "-22.0%" },
+  { metric: "JS Heap Avg (10 routes)", next: "13.46 MB", ncc: "8.65 MB", delta: "-35.7% (10/10 wins)" },
+  { metric: "FCP (/default)", next: "120.0 ms", ncc: "76.0 ms", delta: "-36.7%" },
+  { metric: "FCP Avg (10 routes)", next: "125.6 ms", ncc: "83.2 ms", delta: "-33.8% (1.51× faster)" },
+  { metric: "HTTP Server Throughput (/default)", next: "93 req/s (14.4 ms p50)", ncc: "1,364 req/s (1.2 ms p50)", delta: "14.7× faster" },
+  { metric: "Live DOM Nodes (elements / comments)", next: "1,188 (942 / 31)", ncc: "1,282 (948 / 116)", delta: "+7.9% (0 comments on /)" },
+  { metric: "Soft Navigation (/default → /crm)", next: "92.9 ms", ncc: "1.2 ms", delta: "77× faster" },
+  { metric: "Layout + Style Time (/default)", next: "102.4 ms", ncc: "238.9 ms", delta: "+133%", worse: true },
+  { metric: "Sidebar Toggle Latency", next: "54.3 ms", ncc: "166.6 ms", delta: "+207%", worse: true },
+  { metric: "Console / Network Errors (10 routes)", next: "0", ncc: "0", delta: "Exact 1:1 parity" },
 ];
 
 const RUNTIME_STATUS = [
   {
     repo: "arhamkhnz/next-shadcn-admin-dashboard",
-    route: "/dashboard/default",
-    status: "Full head-to-head",
-    detail: "0 console errors, 67/67 interactive nodes, sidebar & theme toggles working, full TanStack table.",
+    route: "All 38 concrete routes + 5 interactive flows",
+    status: "100% E2E parity",
+    detail:
+      "38/38 routes pass with 0 console errors (including Recharts v3, TanStack Table, FullCalendar, Radix UI, Zustand). 5/5 interactive flows pass (theme cycle, sidebar toggle, search dialog, table filter, soft nav).",
   },
   {
     repo: "TailAdmin/free-nextjs-admin-dashboard",
@@ -132,16 +137,16 @@ const RUNTIME_STATUS = [
 
 const BEHIND_BASELINE = [
   [
-    "HTTP JS request fan-out",
-    "arhamkhnz loads 67 JS chunks on /dashboard/default vs Next.js's 25 chunks due to fine-grained esbuild island splitting.",
-  ],
-  [
     "Layout + Style recalc time",
-    "121.8 ms vs Next.js's 88.7 ms (+37.3%) on /dashboard/default, driven by compat hydration morphing and 718 empty comment anchors.",
+    "238.9 ms vs Next.js's 102.4 ms on /dashboard/default, driven by Recharts v3 getBoundingClientRect/getTotalLength measurements during compat hydration.",
   ],
   [
-    "Detached & comment DOM nodes",
-    "5,766 CDP nodes (1,815 live including 718 compat comment anchors + ~3,950 detached) vs Next.js's 1,669.",
+    "Sidebar toggle re-morph latency",
+    "166.6 ms vs Next.js's 54.3 ms when toggling SidebarProvider, which re-morphs the outer <nn-slot> wrapper subtree.",
+  ],
+  [
+    "Null-component compat comment anchors",
+    "116 comment nodes on /dashboard/default vs Next.js's 31 (down -87% from 856; 0 on / and /auth/v1/login). ~80 of the 116 are closed Radix Presence/Portal components returning null.",
   ],
   [
     "TailAdmin client hydration",
