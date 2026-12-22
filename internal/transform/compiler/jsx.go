@@ -594,7 +594,11 @@ func (c *lowerContext) buildTemplate(n *jsxNode, htmlBuf *strings.Builder, elVar
 						c.use("toNodes")
 						mountStmt := fmt.Sprintf("if (%s.parentNode && _ns.length > 0) { %s = _ns; if ((%s as any)?.__nnNative) %s_n = true; %s.before(..._ns); }", targetVar, nsVar, c.rewriteExpr(ch.tag), nsVar, targetVar)
 						if isCont {
-							mountStmt = fmt.Sprintf("if (_ns.length > 0) { %s = _ns; if ((%s as any)?.__nnNative) %s_n = true; %s.append(..._ns); }", nsVar, c.rewriteExpr(ch.tag), nsVar, targetVar)
+							if sl.anchorMode == anchorContainerSole {
+								mountStmt = fmt.Sprintf("if (_ns.length > 0) { %s = _ns; if ((%s as any)?.__nnNative) %s_n = true; %s.replaceChildren(..._ns); }", nsVar, c.rewriteExpr(ch.tag), nsVar, targetVar)
+							} else {
+								mountStmt = fmt.Sprintf("if (_ns.length > 0) { %s = _ns; if ((%s as any)?.__nnNative) %s_n = true; %s.append(..._ns); }", nsVar, c.rewriteExpr(ch.tag), nsVar, targetVar)
+							}
 						}
 						*walks = append(*walks, fmt.Sprintf(
 							"let %s: Node[] = []; let %s_n = false; $w($, () => { %s untrack(() => { if (%s_n) return; const _last: any = %s.length > 0 ? %s[%s.length - 1] : null; if (_last && typeof _last.__nnUpdateProps === 'function') { const _desc: any = (%s); _last.__nnUpdateProps(_desc && _desc.$$nn ? _desc.props : {}); return; } for (let _i = 0; _i < %s.length; _i++) { const _old: any = %s[_i]; if (_old && _old.__nnDispose) _old.__nnDispose(); if (_old && _old.parentNode) _old.remove(); } %s = []; let _r: any = (%s); const _ns = toNodes(_r); %s }); }); $.c.push(() => { for (let _i = 0; _i < %s.length; _i++) { const _old: any = %s[_i]; if (_old && _old.__nnDispose) _old.__nnDispose(); if (_old && _old.parentNode) _old.remove(); } });",
@@ -1161,7 +1165,7 @@ func isComponentTag(tag string) bool {
 }
 
 // isBorrowedPropExpr classifies whether rawExpr reads a non-children component prop
-// (potential borrowed parent state slot in the Flat State Tree $T).
+// or prop-derived memo (potential borrowed parent state slot in the Flat State Tree $T).
 func (c *lowerContext) isBorrowedPropExpr(rawExpr string) bool {
 	trimmed := strings.TrimSpace(rawExpr)
 	if trimmed == "" || trimmed == "children" || trimmed == c.propName+".children" {
@@ -1174,6 +1178,20 @@ func (c *lowerContext) isBorrowedPropExpr(rawExpr string) bool {
 	}
 	if c.propName != "" && strings.HasPrefix(trimmed, c.propName+".") {
 		return true
+	}
+	if len(c.propsMap) > 0 || len(c.memos) > 0 {
+		depKeys := make(map[string]string, len(c.propsMap)+len(c.memos))
+		for k := range c.propsMap {
+			if k != "children" {
+				depKeys[k] = "prop"
+			}
+		}
+		for k := range c.memos {
+			depKeys[k] = "memo"
+		}
+		if len(depKeys) > 0 && len(tsshim.CollectExprDeps(rawExpr, depKeys, nil)) > 0 {
+			return true
+		}
 	}
 	return false
 }

@@ -399,15 +399,28 @@ func lowerComponentBody(body string, lctx *lowerContext, restProp string) string
 	body = tsshim.ApplyEdits(body, edits)
 
 	// Pass 2.5: Auto-lower derived `const x = expr;` declarations that depend on any state
-	// signal or memo into zero-overhead reactive getters `const x = () => (expr);` so
-	// expressions like `const isComplete = code.length === 6;` stay reactive in AOT output.
-	if len(lctx.signals) > 0 || len(lctx.memos) > 0 {
+	// signal, memo, or prop into zero-overhead reactive getters `const x = () => (expr);` so
+	// expressions like `const isComplete = code.length === 6;` or `const tokens = tokenize(code);`
+	// stay reactive in setup-once AOT components (Principle of Templates).
+	if len(lctx.signals) > 0 || len(lctx.memos) > 0 || len(lctx.propsMap) > 0 {
+		depSignals := make(map[string]string, len(lctx.signals)+len(lctx.propsMap)+len(lctx.memos))
+		for k, v := range lctx.signals {
+			depSignals[k] = v
+		}
+		for k := range lctx.propsMap {
+			if k != "children" {
+				depSignals[k] = "prop"
+			}
+		}
+		for k := range lctx.memos {
+			depSignals[k] = "memo"
+		}
 		var derivedEdits []tsshim.TextEdit
 		for _, dc := range tsshim.FindDerivedConsts(body) {
 			if skipDecls[dc.Name] || lctx.signals[dc.Name] != "" || lctx.memos[dc.Name] {
 				continue
 			}
-			if len(tsshim.CollectExprDeps(dc.Init, lctx.signals, lctx.memos)) == 0 {
+			if len(tsshim.CollectExprDeps(dc.Init, depSignals, lctx.memos)) == 0 {
 				continue
 			}
 			rewritten := lctx.rewriteExpr(dc.Init)
@@ -417,6 +430,7 @@ func lowerComponentBody(body string, lctx *lowerContext, restProp string) string
 				Text:  fmt.Sprintf("const %s = () => (%s);", dc.Name, rewritten),
 			})
 			lctx.memos[dc.Name] = true
+			depSignals[dc.Name] = "memo"
 			skipDecls[dc.Name] = true
 		}
 		if len(derivedEdits) > 0 {
