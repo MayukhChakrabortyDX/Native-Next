@@ -19,25 +19,28 @@ export function Counter({ step = 1 }: { step?: number }) {
   );
 }`;
 
-const COMPILED_CODE = `const _tmpl$0 = document.createElement("template");
-_tmpl$0.innerHTML = "<button>Count: <!></button>";
+const COMPILED_CODE = `import { $d, $e, $f, $g, $s, $w } from "@native-next/runtime";
+
+const _tmpl$0 = document.createElement("template");
+_tmpl$0.innerHTML = "<button></button>";
 
 export function Counter($p: Record<string, any> = {}, $h?: Element | null) {
   const $ = $f();
   $.v[0] = 0;
   const setCount = (_n: any) => $s($, 0, _n);
 
-  $e($, [0], () => {
-    document.title = String($g($, 0));
-  });
-
-  const _el$1 = $h || _tmpl$0.content.firstChild!.cloneNode(true);
+  const _el$1: any = $h instanceof Node ? $h : _tmpl$0.content.firstChild!.cloneNode(true);
   _el$1.__nnDispose = () => $d($);
-  const _txt$3 = document.createTextNode("");
-  _el$1.firstChild.nextSibling.replaceWith(_txt$3);
-
-  $w($, () => { _txt$3.data = String($g($, 0) ?? ""); });
+  $w($, () => { _el$1.textContent = \`Count: \${$g($, 0) ?? ""}\`; });
   _el$1.$$click = () => setCount((c: number) => c + ($p.step ?? 1));
+
+  queueMicrotask(() => {
+    if (!$._disposed) {
+      $e($, [0], () => {
+        document.title = String($g($, 0));
+      });
+    }
+  });
   return _el$1;
 }
 (Counter as any).__nnNative = true;`;

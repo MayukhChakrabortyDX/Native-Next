@@ -32,9 +32,12 @@ export default function DocsPage() {
           <pre className="overflow-x-auto rounded-md border border-[#1f1f1f] bg-[#080808] p-4 font-mono text-xs leading-relaxed text-[#d8d8dc]">
             <HighlightCode
               lang="sh"
-              code={`go build -o ncc.exe ./cmd/ncc
-ncc compile ./my-app -o fast_build
-ncc start fast_build -p 3000`}
+              code={`# Build from source (or download from GitHub Releases)
+bash scripts/setup_tsgo.sh   # Windows: ./scripts/setup_tsgo.ps1
+go build -o ncc ./cmd/ncc
+
+ncc compile ./my-app
+ncc start ./my-app -p 3000 --rt node   # or --rt bun | --rt deno`}
             />
           </pre>
         </section>
@@ -46,17 +49,17 @@ ncc start fast_build -p 3000`}
               <tbody className="divide-y divide-[#1c1c1c]">
                 <tr>
                   <td className="py-3 pr-4 font-mono text-white">ncc compile [dir]</td>
-                  <td className="py-3 pr-4 font-mono text-[#6b8eff]">-o, --out &lt;dir&gt;</td>
-                  <td className="py-3 text-[#888]">Emit Vercel Build Output API v3.</td>
+                  <td className="py-3 pr-4 font-mono text-[#6b8eff]">-o, --no-link, -v</td>
+                  <td className="py-3 text-[#888]">Emit Vercel Build Output API v3 + linked ESM chunks.</td>
                 </tr>
                 <tr>
                   <td className="py-3 pr-4 font-mono text-white">ncc start [dir]</td>
-                  <td className="py-3 pr-4 font-mono text-[#6b8eff]">-p, --port &lt;n&gt;</td>
-                  <td className="py-3 text-[#888]">Serve static output + persistent Node.js worker.</td>
+                  <td className="py-3 pr-4 font-mono text-[#6b8eff]">-p &lt;n&gt;, --rt &lt;node|bun|deno&gt;</td>
+                  <td className="py-3 text-[#888]">Serve static output + persistent server worker (default: node).</td>
                 </tr>
                 <tr>
-                  <td className="py-3 pr-4 font-mono text-white">ncc dev [dir] [port]</td>
-                  <td className="py-3 pr-4 font-mono text-[#666]">3000</td>
+                  <td className="py-3 pr-4 font-mono text-white">ncc dev [dir]</td>
+                  <td className="py-3 pr-4 font-mono text-[#666]">-p, --port &lt;n&gt;</td>
                   <td className="py-3 text-[#888]">Watch, rebuild, SSE live reload.</td>
                 </tr>
                 <tr>
