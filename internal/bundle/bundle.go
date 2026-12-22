@@ -12,6 +12,7 @@ import (
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/mayukh/native-next/internal/construct"
 	nccerr "github.com/mayukh/native-next/internal/errors"
+	"github.com/mayukh/native-next/internal/link"
 	"github.com/mayukh/native-next/internal/transform"
 	"github.com/mayukh/native-next/internal/understand"
 	"github.com/mayukh/native-next/internal/bundle/vercel"
@@ -112,10 +113,36 @@ func EmitWithProgress(g *understand.ProjectGraph, tr *transform.Result, app *con
 	if len(buildRes.Errors) > 0 {
 		return out, fmt.Errorf("bundler error%s", formatBundleErrors(buildRes.Errors))
 	}
+
+	// Whole-program compilation-unit chunk linker (LTO): coalesce micro-chunks using
+	// esbuild's Metafile graph while preserving 100% singleton & dynamic-split semantics.
+	var modulePreloads []string
+	if os.Getenv("NCC_NO_LINK") != "1" {
+		report("link compilation units", false)
+		linkStats, linkErr := link.LinkChunks(app.NNDir, buildRes.Metafile, link.Options{})
+		report("link compilation units", true)
+		if linkErr != nil {
+			return out, nccerr.Wrap(nccerr.CodeBundle, "link", "chunk linker", linkErr)
+		}
+		if linkStats != nil {
+			modulePreloads = linkStats.EntryPreloads
+			if os.Getenv("NCC_VERBOSE") == "1" {
+				fmt.Printf("[ncc link] chunks: %d -> %d (sole=%d, exact=%d, cost=%d, dyn=%d) | js: %.1f KB -> %.1f KB\n",
+					linkStats.BeforeChunks, linkStats.AfterChunks,
+					linkStats.MergedSole, linkStats.MergedExact, linkStats.MergedCost, linkStats.MergedDyn,
+					float64(linkStats.BeforeBytes)/1024, float64(linkStats.AfterBytes)/1024)
+			}
+		}
+	}
+
 	fontPreloads := extractFontPreloads(buildRes.Metafile, app.NNDir, g.LocalFonts)
 	fontPreloadsJSON, _ := json.Marshal(fontPreloads)
 	if len(fontPreloads) == 0 {
 		fontPreloadsJSON = []byte("[]")
+	}
+	modulePreloadsJSON, _ := json.Marshal(modulePreloads)
+	if len(modulePreloads) == 0 {
+		modulePreloadsJSON = []byte("[]")
 	}
 
 	// Locate hashed entry JS & CSS
@@ -404,11 +431,12 @@ export async function GET(req, ctx) {
     entryJS: %q,
     entryCSS: %q,
     fontPreloads: %s,
+    modulePreloads: %s,
     title: %q,
     dataMode,
   });
 }
-`, strings.Join(layoutVars, ", "), strings.Join(slotEntries, ", "), entryJS, entryCSS, string(fontPreloadsJSON), title))
+`, strings.Join(layoutVars, ", "), strings.Join(slotEntries, ", "), entryJS, entryCSS, string(fontPreloadsJSON), string(modulePreloadsJSON), title))
 
 					rscEntry := filepath.Join(app.StageDir, "_rsc_"+rr.ID+".mjs")
 					if werr := os.WriteFile(rscEntry, []byte(wb.String()), 0o644); werr != nil {
@@ -514,7 +542,7 @@ export async function GET(req, ctx) {
 	// 6. Write pre-rendered HTML pages with final hashed entry JS & CSS URLs
 	report("static HTML shells", false)
 	origTSAliasesSSG := loadTSConfigAliases(g.ProjectDir, g.ScanRoot, g.ScanRoot)
-	ssgRendered := prerenderStaticRoutes(g, tr, app, entryJS, entryCSS, fontPreloads, origTSAliasesSSG)
+	ssgRendered := prerenderStaticRoutes(g, tr, app, entryJS, entryCSS, fontPreloads, modulePreloads, origTSAliasesSSG)
 	wroteIndex := ssgRendered["/"]
 	for _, h := range tr.StaticHTML {
 		if g.ServerRoutes[h.RoutePath] || ssgRendered[h.RoutePath] {

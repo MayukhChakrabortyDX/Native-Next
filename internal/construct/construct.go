@@ -653,7 +653,7 @@ declare module "@native-next/runtime" {
   export function memo<T = any>(fn: () => T): () => T;
   export function template(html: string): () => Element;
   export function text(node: Text, fn: () => any): void;
-  export function insert(anchor: Node, val: any, prev?: Node[]): Node[];
+  export function insert(anchor: Node, val: any, prev?: Node[], mode?: number): Node[];
   export function attr(el: Element, name: string, fn: any): void;
   export function prop(el: Element, name: string, fn: any): void;
   export function style(el: Element, fn: any): void;

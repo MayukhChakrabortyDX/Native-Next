@@ -569,9 +569,13 @@ const server = http.createServer(async (nodeReq, nodeRes) => {
     return;
   }
 
-  const chunks = [];
-  for await (const c of nodeReq) chunks.push(c);
-  const bodyBuf = chunks.length > 0 ? Buffer.concat(chunks) : undefined;
+  const method = (nodeReq.method || "GET").toUpperCase();
+  let bodyBuf;
+  if (method !== "GET" && method !== "HEAD") {
+    const chunks = [];
+    for await (const c of nodeReq) chunks.push(c);
+    if (chunks.length > 0) bodyBuf = Buffer.concat(chunks);
+  }
 
   const cleanHeaders = {};
   for (const [k, v] of Object.entries(nodeReq.headers)) {
@@ -579,11 +583,10 @@ const server = http.createServer(async (nodeReq, nodeRes) => {
     if (v !== undefined) cleanHeaders[k] = Array.isArray(v) ? v.join(", ") : v;
   }
 
-  const method = (nodeReq.method || "GET").toUpperCase();
   const webReq = new Request(String(origUrl), {
     method,
     headers: cleanHeaders,
-    body: method === "GET" || method === "HEAD" ? undefined : bodyBuf,
+    body: bodyBuf,
   });
   attachNextRequest(webReq, String(origUrl), cleanHeaders["cookie"] || "");
 
@@ -663,7 +666,7 @@ func (fr *fnRunner) ensureWorker() error {
 	case "bun":
 		cmd = exec.Command(fr.bin, "-e", jsWorkerScript)
 	case "deno":
-		cmd = exec.Command(fr.bin, "eval", "--allow-all", jsWorkerScript)
+		cmd = exec.Command(fr.bin, "eval", jsWorkerScript)
 	default:
 		return fmt.Errorf("unsupported runtime %q", fr.runtime)
 	}

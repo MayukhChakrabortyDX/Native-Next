@@ -168,12 +168,25 @@ func (c *lowerContext) emitRoot(n *jsxNode) string {
 	rootVar := c.nextVar("el")
 	c.buildTemplate(n, &htmlBuf, rootVar, &walks, true)
 
-	tmplID := c.addTemplate(htmlBuf.String())
-	// Unified CSR + Hydration: top-level component root attaches to $h when passed; nested branches always clone.
-	if c.isSub {
-		c.bindings = append(c.bindings, fmt.Sprintf("const %s: any = %s.content.firstChild!.cloneNode(true);", rootVar, tmplID))
+	// Bare SVG child tags (e.g. <defs>, <g>, <rect>, <pattern>, <linearGradient>) must be
+	// wrapped in <svg> inside <template> so the HTML5 parser enters foreign SVG namespace
+	// and preserves camelCase SVG attributes (patternUnits, viewBox, etc.).
+	rawHTML := htmlBuf.String()
+	cloneExpr := ""
+	if isSVGChildTag(n.tag) {
+		tmplID := c.addTemplate("<svg>" + rawHTML + "</svg>")
+		cloneExpr = fmt.Sprintf("%s.content.firstChild!.firstChild!.cloneNode(true)", tmplID)
 	} else {
-		c.bindings = append(c.bindings, fmt.Sprintf("const %s: any = $h || %s.content.firstChild!.cloneNode(true);", rootVar, tmplID))
+		tmplID := c.addTemplate(rawHTML)
+		cloneExpr = fmt.Sprintf("%s.content.firstChild!.cloneNode(true)", tmplID)
+	}
+	// Unified CSR + Hydration: top-level component root attaches to $h ONLY when $h is a real
+	// DOM Node (never when third-party callbacks like Recharts `shape(props, index)` pass a
+	// non-Node 2nd argument); nested branches always clone.
+	if c.isSub {
+		c.bindings = append(c.bindings, fmt.Sprintf("const %s: any = %s;", rootVar, cloneExpr))
+	} else {
+		c.bindings = append(c.bindings, fmt.Sprintf("const %s: any = $h instanceof Node ? $h : %s;", rootVar, cloneExpr))
 		if c.usesFrame != nil && *c.usesFrame {
 			c.use("$d")
 			c.bindings = append(c.bindings, fmt.Sprintf("%s.__nnDispose = (): void => $d($);", rootVar))
@@ -181,6 +194,18 @@ func (c *lowerContext) emitRoot(n *jsxNode) string {
 	}
 	c.bindings = append(c.bindings, walks...)
 	return rootVar
+}
+
+func isSVGChildTag(tag string) bool {
+	switch tag {
+	case "g", "defs", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
+		"text", "tspan", "linearGradient", "radialGradient", "stop", "pattern", "clipPath",
+		"mask", "symbol", "use", "filter", "foreignObject", "image",
+		"feGaussianBlur", "feDisplacementMap", "feColorMatrix", "feBlend", "feComposite",
+		"feMerge", "feMergeNode", "feOffset", "feFlood":
+		return true
+	}
+	return false
 }
 
 func (c *lowerContext) emitChildStandalone(n *jsxNode) string {
@@ -265,6 +290,12 @@ func (c *lowerContext) emitComponentCall(n *jsxNode) string {
 	return callWrap(propsExpr)
 }
 
+const (
+	anchorBefore        = 0 // insert before targetVar (fixed sibling Element or fallback <!> comment)
+	anchorContainerSole = 1 // targetVar is parent container AND sole child (safe for textContent="" / replaceChildren)
+	anchorContainerEnd  = 2 // targetVar is parent container AND last child after preceding siblings (append only, never wipe container)
+)
+
 // buildTemplate emits static HTML into htmlBuf and appends DOM walk/binding statements into walks.
 func (c *lowerContext) buildTemplate(n *jsxNode, htmlBuf *strings.Builder, elVar string, walks *[]string, isRoot bool) {
 	if isComponentTag(n.tag) || n.isFragment {
@@ -341,7 +372,7 @@ func (c *lowerContext) buildTemplate(n *jsxNode, htmlBuf *strings.Builder, elVar
 			htmlBuf.WriteString("</")
 			htmlBuf.WriteString(n.tag)
 			htmlBuf.WriteByte('>')
-			c.emitDynamicChild(elVar, ch.expr, walks, true)
+			c.emitDynamicChild(elVar, ch.expr, walks, anchorContainerSole, false)
 			for _, a := range dynAttrs {
 				c.emitDynamicAttr(elVar, n.tag, n.attrs, a, walks)
 			}
@@ -349,13 +380,24 @@ func (c *lowerContext) buildTemplate(n *jsxNode, htmlBuf *strings.Builder, elVar
 			return
 		}
 
-		var childVars []string
-		var childNodes []*jsxNode
-		var childSubWalks [][]string
-		var coalescedRuns map[int][]*jsxNode
+		// Plan child slots first so we know which dynamic slots can anchor directly on a fixed
+		// next sibling element or at the end of the parent container — emitting ZERO `<!>` comments
+		// unless a dynamic slot is immediately followed by another dynamic/coalesced slot.
+		type childSlot struct {
+			node           *jsxNode
+			coalescedRun   []*jsxNode
+			isStaticEl     bool
+			isDynamic      bool
+			emitsDOM       bool
+			domVar         string
+			subWalks       []string
+			anchorMode     int
+			anchorSlotIdx  int // >= 0 when anchored on a fixed next sibling slot
+			isFixedSibling bool
+		}
+		var slots []childSlot
 		for ci := 0; ci < len(n.children); ci++ {
 			ch := n.children[ci]
-			// Coalesce contiguous mixed text + reactive text-expression runs into a single Text node.
 			if ch.isText || (ch.isExpr && c.isCoalescableTextExpr(ch.expr)) {
 				end := ci
 				exprCount := 0
@@ -371,104 +413,147 @@ func (c *lowerContext) buildTemplate(n *jsxNode, htmlBuf *strings.Builder, elVar
 					}
 				}
 				if exprCount > 0 && end-ci >= 2 {
-					htmlBuf.WriteString("<!>")
-					v := c.nextVar("t")
-					if coalescedRuns == nil {
-						coalescedRuns = map[int][]*jsxNode{}
-					}
-					coalescedRuns[len(childNodes)] = n.children[ci:end]
-					childVars = append(childVars, v)
-					childNodes = append(childNodes, &jsxNode{isExpr: true})
-					childSubWalks = append(childSubWalks, nil)
+					slots = append(slots, childSlot{
+						node:         &jsxNode{isExpr: true},
+						coalescedRun: n.children[ci:end],
+						emitsDOM:     true,
+					})
 					ci = end - 1
 					continue
 				}
 			}
 			if ch.isText {
-				htmlBuf.WriteString(html.EscapeString(ch.text))
-				childVars = append(childVars, "")
-				childNodes = append(childNodes, ch)
-				childSubWalks = append(childSubWalks, nil)
+				slots = append(slots, childSlot{node: ch, emitsDOM: true})
 				continue
 			}
-			if ch.isExpr {
-				// Compile-time static loop unrolling: lay non-state .map() directly inside <template>!
-				if nEmitted, ok := c.tryUnrollStaticMap(ch.expr, htmlBuf); ok {
-					c.unrolled++
-					for k := 0; k < nEmitted; k++ {
-						childVars = append(childVars, "")
-						childNodes = append(childNodes, &jsxNode{isText: true})
-						childSubWalks = append(childSubWalks, nil)
+			if ch.isExpr || isComponentTag(ch.tag) || ch.isFragment {
+				slots = append(slots, childSlot{node: ch, isDynamic: true, anchorSlotIdx: -1})
+				continue
+			}
+			slots = append(slots, childSlot{node: ch, isStaticEl: true, emitsDOM: true})
+		}
+
+		// Decide anchor strategy for every dynamic slot:
+		// 1. Sole slot -> anchorContainerSole (0 comments)
+		// 2. Next slot is a fixed static HTML element -> anchorBefore on next slot's DOM var (0 comments!)
+		// 3. Last slot -> anchorContainerEnd on parent elVar (0 comments!)
+		// 4. Otherwise (adjacent dynamic/coalesced slot) -> single fallback <!> comment.
+		for si := range slots {
+			if !slots[si].isDynamic {
+				continue
+			}
+			if len(slots) == 1 {
+				slots[si].anchorMode = anchorContainerSole
+				slots[si].emitsDOM = false
+			} else if si+1 < len(slots) && slots[si+1].isStaticEl {
+				slots[si].anchorMode = anchorBefore
+				slots[si].anchorSlotIdx = si + 1
+				slots[si].isFixedSibling = true
+				slots[si].emitsDOM = false
+			} else if si == len(slots)-1 {
+				slots[si].anchorMode = anchorContainerEnd
+				slots[si].emitsDOM = false
+			} else {
+				slots[si].anchorMode = anchorBefore
+				slots[si].emitsDOM = true
+			}
+		}
+
+		// Emit static template HTML and record exact DOM child positions for Pass 1 walks.
+		type domEntry struct {
+			slotIdx int
+			varName string
+		}
+		var domEntries []domEntry
+		for si := range slots {
+			sl := &slots[si]
+			if sl.coalescedRun != nil {
+				htmlBuf.WriteString("<!>")
+				sl.domVar = c.nextVar("t")
+				domEntries = append(domEntries, domEntry{slotIdx: si, varName: sl.domVar})
+				continue
+			}
+			if sl.node.isText {
+				htmlBuf.WriteString(html.EscapeString(sl.node.text))
+				domEntries = append(domEntries, domEntry{slotIdx: si, varName: ""})
+				continue
+			}
+			if sl.isDynamic {
+				if sl.node.isExpr {
+					// Compile-time static loop unrolling: lay non-state .map() directly inside <template>!
+					if nEmitted, ok := c.tryUnrollStaticMap(sl.node.expr, htmlBuf); ok {
+						c.unrolled++
+						sl.isDynamic = false
+						sl.node = &jsxNode{isText: true}
+						for k := 0; k < nEmitted; k++ {
+							domEntries = append(domEntries, domEntry{slotIdx: si, varName: ""})
+						}
+						continue
 					}
-					continue
 				}
-				htmlBuf.WriteString("<!>")
-				var v string
-				if isMapExpr(ch.expr) || isConditionalExpr(ch.expr) {
-					v = c.nextVar("a")
-				} else {
-					v = c.nextVar("t")
+				if sl.emitsDOM {
+					htmlBuf.WriteString("<!>")
+					if sl.node.isExpr && !isMapExpr(sl.node.expr) && !isConditionalExpr(sl.node.expr) {
+						sl.domVar = c.nextVar("t")
+					} else {
+						sl.domVar = c.nextVar("a")
+					}
+					domEntries = append(domEntries, domEntry{slotIdx: si, varName: sl.domVar})
 				}
-				childVars = append(childVars, v)
-				childNodes = append(childNodes, ch)
-				childSubWalks = append(childSubWalks, nil)
 				continue
 			}
-			if isComponentTag(ch.tag) || ch.isFragment {
-				htmlBuf.WriteString("<!>")
-				aVar := c.nextVar("a")
-				childVars = append(childVars, aVar)
-				childNodes = append(childNodes, ch)
-				childSubWalks = append(childSubWalks, nil)
-				continue
-			}
-			cVar := c.nextVar("el")
-			childVars = append(childVars, cVar)
-			childNodes = append(childNodes, ch)
+			// Static HTML element
+			sl.domVar = c.nextVar("el")
 			var subWalks []string
-			c.buildTemplate(ch, htmlBuf, cVar, &subWalks, false)
-			childSubWalks = append(childSubWalks, subWalks)
+			c.buildTemplate(sl.node, htmlBuf, sl.domVar, &subWalks, false)
+			sl.subWalks = subWalks
+			domEntries = append(domEntries, domEntry{slotIdx: si, varName: sl.domVar})
 		}
 		htmlBuf.WriteString("</")
 		htmlBuf.WriteString(n.tag)
 		htmlBuf.WriteByte('>')
 
 		// Pass 1: Emit ALL DOM path walks FIRST while the cloned template tree is untouched.
-		// (Calling replaceWith() before reading prevVar.nextSibling would yield null!)
-		if len(childVars) > 0 {
+		if len(domEntries) > 0 {
 			var prevVar string
-			for idx := range childNodes {
-				cv := childVars[idx]
+			for domIdx, de := range domEntries {
 				var pathExpr string
-				if idx == 0 {
+				if domIdx == 0 {
 					pathExpr = elVar + ".firstChild"
 				} else if prevVar != "" {
 					pathExpr = prevVar + ".nextSibling"
 				} else {
-					pathExpr = fmt.Sprintf("%s.childNodes[%d]", elVar, idx)
+					pathExpr = fmt.Sprintf("%s.childNodes[%d]", elVar, domIdx)
 				}
-				if cv != "" {
-					*walks = append(*walks, fmt.Sprintf("const %s: any = %s;", cv, pathExpr))
-					prevVar = cv
+				if de.varName != "" {
+					*walks = append(*walks, fmt.Sprintf("const %s: any = %s;", de.varName, pathExpr))
+					prevVar = de.varName
 				} else {
 					prevVar = ""
 				}
 			}
+		}
 
-			// Pass 2: Now that every handle is captured, emit nested walks, replaceWith, and bindings.
-			for idx, ch := range childNodes {
-				cv := childVars[idx]
-				if len(childSubWalks[idx]) > 0 {
-					*walks = append(*walks, childSubWalks[idx]...)
-				} else if run, ok := coalescedRuns[idx]; ok {
-					txtVar := c.nextVar("txt")
-					*walks = append(*walks, fmt.Sprintf("const %s: Text = document.createTextNode(\"\"); %s.replaceWith(%s);", txtVar, cv, txtVar))
-					c.emitCoalescedTextBinding(txtVar+".data", run, walks)
-				} else if ch.isExpr {
-					c.emitDynamicChild(cv, ch.expr, walks, false)
-				} else if !ch.isText && (isComponentTag(ch.tag) || ch.isFragment) {
-					// Collect reactive signal deps on non-event props of a child component
-					// so modals (`<ForgotPasswordModal open={open} />`) and compat controls update reactively.
+		// Pass 2: Now that every DOM handle is captured, emit nested walks, replaceWith, and bindings.
+		for si := range slots {
+			sl := &slots[si]
+			ch := sl.node
+			if len(sl.subWalks) > 0 {
+				*walks = append(*walks, sl.subWalks...)
+			} else if sl.coalescedRun != nil {
+				txtVar := c.nextVar("txt")
+				*walks = append(*walks, fmt.Sprintf("const %s: Text = document.createTextNode(\"\"); %s.replaceWith(%s);", txtVar, sl.domVar, txtVar))
+				c.emitCoalescedTextBinding(txtVar+".data", sl.coalescedRun, walks)
+			} else if sl.isDynamic {
+				targetVar := sl.domVar
+				if sl.anchorMode == anchorContainerSole || sl.anchorMode == anchorContainerEnd {
+					targetVar = elVar
+				} else if sl.anchorSlotIdx >= 0 {
+					targetVar = slots[sl.anchorSlotIdx].domVar
+				}
+				if ch.isExpr {
+					c.emitDynamicChild(targetVar, ch.expr, walks, sl.anchorMode, sl.isFixedSibling)
+				} else if isComponentTag(ch.tag) || ch.isFragment {
 					var attrDeps []string
 					if isComponentTag(ch.tag) {
 						seenDep := map[string]bool{}
@@ -486,7 +571,6 @@ func (c *lowerContext) buildTemplate(n *jsxNode, htmlBuf *strings.Builder, elVar
 					}
 					sub := c.childContext()
 					if len(attrDeps) > 0 {
-						// Do not cache props object when reactive props need fresh evaluation on signal changes.
 						sub.propDecls = nil
 					}
 					expr := sub.emitRoot(ch)
@@ -494,13 +578,12 @@ func (c *lowerContext) buildTemplate(n *jsxNode, htmlBuf *strings.Builder, elVar
 					if len(sub.bindings) > 0 {
 						*walks = append(*walks, sub.bindings...)
 					}
+					isCont := sl.anchorMode == anchorContainerSole || sl.anchorMode == anchorContainerEnd
 					if len(attrDeps) > 0 {
 						nsVar := c.nextVar("cn")
 						c.markFrame()
 						c.use("$w")
 						c.use("untrack")
-						// Touch only the parent's prop dependencies inside $w so the child's own internal
-						// state ($g calls inside child components / effects) NEVER leaks into this watcher.
 						var depReads []string
 						for _, d := range attrDeps {
 							if slot, ok := c.signals[d]; ok && strings.HasPrefix(slot, "#") {
@@ -509,15 +592,27 @@ func (c *lowerContext) buildTemplate(n *jsxNode, htmlBuf *strings.Builder, elVar
 							}
 						}
 						c.use("toNodes")
+						mountStmt := fmt.Sprintf("if (%s.parentNode && _ns.length > 0) { %s = _ns; if ((%s as any)?.__nnNative) %s_n = true; %s.before(..._ns); }", targetVar, nsVar, c.rewriteExpr(ch.tag), nsVar, targetVar)
+						if isCont {
+							mountStmt = fmt.Sprintf("if (_ns.length > 0) { %s = _ns; if ((%s as any)?.__nnNative) %s_n = true; %s.append(..._ns); }", nsVar, c.rewriteExpr(ch.tag), nsVar, targetVar)
+						}
 						*walks = append(*walks, fmt.Sprintf(
-							"let %s: Node[] = []; let %s_n = false; $w($, () => { %s untrack(() => { if (%s_n) return; const _last: any = %s.length > 0 ? %s[%s.length - 1] : null; if (_last && typeof _last.__nnUpdateProps === 'function') { const _desc: any = (%s); _last.__nnUpdateProps(_desc && _desc.$$nn ? _desc.props : {}); return; } for (let _i = 0; _i < %s.length; _i++) { const _old: any = %s[_i]; if (_old && _old.__nnDispose) _old.__nnDispose(); if (_old && _old.parentNode) _old.remove(); } %s = []; let _r: any = (%s); const _ns = toNodes(_r); if (%s.parentNode && _ns.length > 0) { %s = _ns; if ((%s as any)?.__nnNative) %s_n = true; for (let _j = 0; _j < _ns.length; _j++) %s.parentNode.insertBefore(_ns[_j], %s); } }); }); $.c.push(() => { for (let _i = 0; _i < %s.length; _i++) { const _old: any = %s[_i]; if (_old && _old.__nnDispose) _old.__nnDispose(); if (_old && _old.parentNode) _old.remove(); } });",
-							nsVar, nsVar, strings.Join(depReads, " "), nsVar, nsVar, nsVar, nsVar, expr, nsVar, nsVar, nsVar, expr, cv, nsVar, c.rewriteExpr(ch.tag), nsVar, cv, cv, nsVar, nsVar,
+							"let %s: Node[] = []; let %s_n = false; $w($, () => { %s untrack(() => { if (%s_n) return; const _last: any = %s.length > 0 ? %s[%s.length - 1] : null; if (_last && typeof _last.__nnUpdateProps === 'function') { const _desc: any = (%s); _last.__nnUpdateProps(_desc && _desc.$$nn ? _desc.props : {}); return; } for (let _i = 0; _i < %s.length; _i++) { const _old: any = %s[_i]; if (_old && _old.__nnDispose) _old.__nnDispose(); if (_old && _old.parentNode) _old.remove(); } %s = []; let _r: any = (%s); const _ns = toNodes(_r); %s }); }); $.c.push(() => { for (let _i = 0; _i < %s.length; _i++) { const _old: any = %s[_i]; if (_old && _old.__nnDispose) _old.__nnDispose(); if (_old && _old.parentNode) _old.remove(); } });",
+							nsVar, nsVar, strings.Join(depReads, " "), nsVar, nsVar, nsVar, nsVar, expr, nsVar, nsVar, nsVar, expr, mountStmt, nsVar, nsVar,
 						))
 					} else {
 						c.use("toNodes")
 						rVar := c.nextVar("r")
-						*walks = append(*walks, fmt.Sprintf("let %s: any = (%s); if (%s && typeof %s.then === 'function') { %s.then((_x: any) => { const _ns = toNodes(_x); if (%s.parentNode && _ns.length > 0) %s.replaceWith(..._ns); }); } else { const _ns = toNodes(%s); if (_ns.length > 0) %s.replaceWith(..._ns); else %s.remove(); }",
-							rVar, expr, rVar, rVar, rVar, cv, cv, rVar, cv, cv))
+						if isCont {
+							*walks = append(*walks, fmt.Sprintf("let %s: any = (%s); if (%s && typeof %s.then === 'function') { %s.then((_x: any) => { const _ns = toNodes(_x); if (_ns.length > 0) %s.append(..._ns); }); } else { const _ns = toNodes(%s); if (_ns.length > 0) %s.append(..._ns); }",
+								rVar, expr, rVar, rVar, rVar, targetVar, rVar, targetVar))
+						} else if sl.isFixedSibling {
+							*walks = append(*walks, fmt.Sprintf("let %s: any = (%s); if (%s && typeof %s.then === 'function') { %s.then((_x: any) => { const _ns = toNodes(_x); if (%s.parentNode && _ns.length > 0) %s.before(..._ns); }); } else { const _ns = toNodes(%s); if (_ns.length > 0) %s.before(..._ns); }",
+								rVar, expr, rVar, rVar, rVar, targetVar, targetVar, rVar, targetVar))
+						} else {
+							*walks = append(*walks, fmt.Sprintf("let %s: any = (%s); if (%s && typeof %s.then === 'function') { %s.then((_x: any) => { const _ns = toNodes(_x); if (%s.parentNode && _ns.length > 0) %s.replaceWith(..._ns); }); } else { const _ns = toNodes(%s); if (_ns.length > 0) %s.replaceWith(..._ns); else %s.remove(); }",
+								rVar, expr, rVar, rVar, rVar, targetVar, targetVar, rVar, targetVar, targetVar))
+						}
 					}
 				}
 			}
@@ -608,11 +703,12 @@ func (c *lowerContext) emitCoalescedTextBinding(targetLHS string, run []*jsxNode
 	}
 }
 
-func (c *lowerContext) emitDynamicChild(targetVar, rawExpr string, walks *[]string, isContainer bool) {
-	if emitted, ok := c.tryLowerMap(targetVar, rawExpr); ok {
+func (c *lowerContext) emitDynamicChild(targetVar, rawExpr string, walks *[]string, anchorMode int, isFixedSibling bool) {
+	if emitted, ok := c.tryLowerMap(targetVar, rawExpr, anchorMode); ok {
 		*walks = append(*walks, emitted)
 		return
 	}
+	isContainer := anchorMode == anchorContainerSole || anchorMode == anchorContainerEnd
 	if emitted, ok := c.tryLowerConditional(targetVar, rawExpr, isContainer); ok {
 		*walks = append(*walks, emitted)
 		return
@@ -629,7 +725,7 @@ func (c *lowerContext) emitDynamicChild(targetVar, rawExpr string, walks *[]stri
 			c.use("insert")
 			c.use("$w")
 			insVar := c.nextVar("ins")
-			*walks = append(*walks, fmt.Sprintf("const %s: Node[] = []; $w(null, () => { insert(%s, (%s), %s); });", insVar, targetVar, rewritten, insVar))
+			*walks = append(*walks, fmt.Sprintf("const %s: Node[] = []; $w(null, () => { insert(%s, (%s), %s, %d); });", insVar, targetVar, rewritten, insVar, anchorMode))
 			return
 		}
 		// Non-reactive slot: materialize lazy $$nn compat elements, DOM Nodes, nested Arrays
@@ -641,6 +737,11 @@ func (c *lowerContext) emitDynamicChild(targetVar, rawExpr string, walks *[]stri
 				"let %s: any = (%s); if (%s && typeof %s.then === 'function') { %s.then((_r: any) => { const _ns = toNodes(_r); if (_ns.length > 0) %s.append(..._ns); }, (_e: any) => { if (_e && String(_e.message || '').startsWith('NEXT_REDIRECT:') && _e.url && typeof window !== 'undefined') { window.history.replaceState(null, '', _e.url); window.dispatchEvent(new PopStateEvent('popstate')); } else console.error('[native-next] async slot error:', _e); }); } else { const _ns = toNodes(%s); if (_ns.length > 0) %s.append(..._ns); }",
 				vVar, rewritten, vVar, vVar, vVar, targetVar, vVar, targetVar,
 			))
+		} else if isFixedSibling {
+			*walks = append(*walks, fmt.Sprintf(
+				"let %s: any = (%s); if (%s && typeof %s.then === 'function') { %s.then((_r: any) => { const _ns = toNodes(_r); if (%s.parentNode && _ns.length > 0) %s.before(..._ns); }, (_e: any) => { if (_e && String(_e.message || '').startsWith('NEXT_REDIRECT:') && _e.url && typeof window !== 'undefined') { window.history.replaceState(null, '', _e.url); window.dispatchEvent(new PopStateEvent('popstate')); } else console.error('[native-next] async slot error:', _e); }); } else { const _ns = toNodes(%s); if (_ns.length > 0) %s.before(..._ns); }",
+				vVar, rewritten, vVar, vVar, vVar, targetVar, targetVar, vVar, targetVar,
+			))
 		} else {
 			*walks = append(*walks, fmt.Sprintf(
 				"let %s: any = (%s); if (%s && typeof %s.then === 'function') { %s.then((_r: any) => { const _ns = toNodes(_r); if (%s.parentNode && _ns.length > 0) %s.replaceWith(..._ns); else if (%s.parentNode) %s.remove(); }, (_e: any) => { if (_e && String(_e.message || '').startsWith('NEXT_REDIRECT:') && _e.url && typeof window !== 'undefined') { window.history.replaceState(null, '', _e.url); window.dispatchEvent(new PopStateEvent('popstate')); } else console.error('[native-next] async slot error:', _e); }); } else { const _ns = toNodes(%s); if (_ns.length > 0) %s.replaceWith(..._ns); else %s.remove(); }",
@@ -649,7 +750,7 @@ func (c *lowerContext) emitDynamicChild(targetVar, rawExpr string, walks *[]stri
 		}
 		return
 	}
-	// Reactive child slot: use `insert(anchor, val, prev)` so primitives update a single Text node
+	// Reactive child slot: use `insert(anchor, val, prev, mode)` so primitives update a single Text node
 	// in-place while DOM Nodes / Fragments / $$nn descriptors / Arrays mount properly without stringifying.
 	c.use("insert")
 	insVar := c.nextVar("ins")
@@ -658,11 +759,11 @@ func (c *lowerContext) emitDynamicChild(targetVar, rawExpr string, walks *[]stri
 	if hasTree && len(boxDeps) == 0 {
 		c.markFrame()
 		c.use("$w")
-		*walks = append(*walks, fmt.Sprintf("$w($, () => { insert(%s, (%s), %s); });", targetVar, rewritten, insVar))
+		*walks = append(*walks, fmt.Sprintf("$w($, () => { insert(%s, (%s), %s, %d); });", targetVar, rewritten, insVar, anchorMode))
 		return
 	}
 	uVar := c.nextVar("u")
-	*walks = append(*walks, fmt.Sprintf("const %s = (): void => { insert(%s, (%s), %s); };", uVar, targetVar, rewritten, insVar))
+	*walks = append(*walks, fmt.Sprintf("const %s = (): void => { insert(%s, (%s), %s, %d); };", uVar, targetVar, rewritten, insVar, anchorMode))
 	for _, d := range boxDeps {
 		*walks = append(*walks, fmt.Sprintf("%s.s.add(%s);", d, uVar))
 	}
@@ -823,7 +924,7 @@ func isMapExpr(expr string) bool {
 	return ok
 }
 
-func (c *lowerContext) tryLowerMap(anchorVar, expr string) (string, bool) {
+func (c *lowerContext) tryLowerMap(anchorVar, expr string, anchorMode int) (string, bool) {
 	mc, ok := tsshim.ParseMapCall(expr)
 	if !ok {
 		return "", false
@@ -882,17 +983,32 @@ func (c *lowerContext) tryLowerMap(anchorVar, expr string) (string, bool) {
 		uVar, itemName, idxName, keyOnRaw, strings.Join(sub.bindings, " "), itemRoot, itemName, idxName))
 	b.WriteString(fmt.Sprintf("const %s = (): void => {\n", uVar))
 	b.WriteString(fmt.Sprintf("  const _list: any[] = (%s) || [];\n", arrRewritten))
+	if anchorMode == anchorContainerSole {
+		b.WriteString(fmt.Sprintf("  if (_list.length === 0) { for (let _k = 0; _k < %s.length; _k++) { if (%s[_k].n.__nnDispose) %s[_k].n.__nnDispose(); } if (%s.length > 0) %s.textContent = ''; %s = []; return; }\n", entriesVar, entriesVar, entriesVar, entriesVar, anchorVar, entriesVar))
+	}
 	b.WriteString(fmt.Sprintf("  const _prev = new Map<any, any>();\n  for (let _k = 0; _k < %s.length; _k++) _prev.set(%s[_k].k, %s[_k]);\n", entriesVar, entriesVar, entriesVar))
-	b.WriteString("  const _next: any[] = []; const _seen = new Set<any>();\n")
+	b.WriteString("  const _next: any[] = new Array(_list.length); const _seen = new Set<any>(); const _dirty = new Set<() => void>(); let _reused = 0;\n")
 	b.WriteString("  for (let _j = 0; _j < _list.length; _j++) {\n")
 	b.WriteString("    const _raw = _list[_j];\n")
 	b.WriteString(fmt.Sprintf("    const _key = (%s); _seen.add(_key);\n", keyOnRaw))
 	b.WriteString("    let _en = _prev.get(_key);\n")
-	b.WriteString("    if (_en) { _en.it.v = _raw; for (const _f of _en.it.s) _f(); _en.ix.v = _j; for (const _f of _en.ix.s) _f(); }\n")
+	b.WriteString("    if (_en) { _reused++; if (!Object.is(_en.it.v, _raw)) { _en.it.v = _raw; for (const _f of _en.it.s) _dirty.add(_f); } if (_en.ix.v !== _j) { _en.ix.v = _j; for (const _f of _en.ix.s) _dirty.add(_f); } }\n")
 	b.WriteString(fmt.Sprintf("    else { _en = _mk%s(_raw, _j); }\n", uVar))
-	b.WriteString("    _next.push(_en);\n  }\n")
+	b.WriteString("    _next[_j] = _en;\n  }\n")
+	b.WriteString("  if (_dirty.size > 0) { for (const _f of _dirty) _f(); }\n")
+	if anchorMode == anchorContainerSole {
+		b.WriteString(fmt.Sprintf("  if (_reused === 0 && _next.length <= 8192) { for (let _k = 0; _k < %s.length; _k++) { if (%s[_k].n.__nnDispose) %s[_k].n.__nnDispose(); } %s.replaceChildren(..._next.map((_x: any) => _x.n)); %s = _next; return; }\n", entriesVar, entriesVar, entriesVar, anchorVar, entriesVar))
+	} else if anchorMode == anchorContainerEnd {
+		b.WriteString(fmt.Sprintf("  if (%s.length === 0 && _next.length > 0 && _next.length <= 8192) { %s.append(..._next.map((_x: any) => _x.n)); %s = _next; return; }\n", entriesVar, anchorVar, entriesVar))
+	} else {
+		b.WriteString(fmt.Sprintf("  if (%s.length === 0 && _next.length > 0 && _next.length <= 8192 && %s.parentNode) { %s.before(..._next.map((_x: any) => _x.n)); %s = _next; return; }\n", entriesVar, anchorVar, anchorVar, entriesVar))
+	}
 	b.WriteString(fmt.Sprintf("  for (let _k = 0; _k < %s.length; _k++) if (!_seen.has(%s[_k].k)) { if (%s[_k].n.__nnDispose) %s[_k].n.__nnDispose(); %s[_k].n.remove(); }\n", entriesVar, entriesVar, entriesVar, entriesVar, entriesVar))
-	b.WriteString(fmt.Sprintf("  let _ref: any = %s; const _p = %s.parentNode;\n", anchorVar, anchorVar))
+	if anchorMode == anchorContainerSole || anchorMode == anchorContainerEnd {
+		b.WriteString(fmt.Sprintf("  let _ref: any = null; const _p = %s;\n", anchorVar))
+	} else {
+		b.WriteString(fmt.Sprintf("  let _ref: any = %s; const _p = %s.parentNode;\n", anchorVar, anchorVar))
+	}
 	b.WriteString("  if (_p) for (let _k = _next.length - 1; _k >= 0; _k--) { if (_next[_k].n.nextSibling !== _ref) _p.insertBefore(_next[_k].n, _ref); _ref = _next[_k].n; }\n")
 	b.WriteString(fmt.Sprintf("  %s = _next;\n};\n", entriesVar))
 	hasTree, boxDeps := c.hasTreeDeps(deps)

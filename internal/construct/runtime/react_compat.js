@@ -27,6 +27,44 @@ let _idCounter = 0;
 let _currentInst = null;
 let _renderOwner = null;
 
+function _instFirstLiveNode(inst) {
+  if (!inst) return null;
+  if (inst.anchor && inst.anchor.parentNode) return inst.anchor;
+  const ns = inst.nodes;
+  if (!ns) return null;
+  for (let i = 0; i < ns.length; i++) {
+    const n = ns[i];
+    if (!n) continue;
+    if (n.parentNode) return n;
+    if (n.__nnInst && n.__nnInst !== inst) {
+      const sub = _instFirstLiveNode(n.__nnInst);
+      if (sub) return sub;
+    }
+  }
+  return null;
+}
+
+function _findAnchorBoundary(inst) {
+  if (inst.anchor && inst.anchor.parentNode) {
+    return { parent: inst.anchor.parentNode, refNode: inst.anchor, hasAnchor: true };
+  }
+  const live = _collectLiveNodes(inst.nodes, null, inst);
+  for (let i = live.length - 1; i >= 0; i--) {
+    if (live[i] && live[i].parentNode) {
+      return { parent: live[i].parentNode, refNode: live[i].nextSibling, hasAnchor: false };
+    }
+  }
+  return null;
+}
+
+function _markTreeReused(inst) {
+  if (!inst || inst.disposed) return;
+  inst._reused = true;
+  if (inst._children) {
+    for (let i = 0; i < inst._children.length; i++) _markTreeReused(inst._children[i]);
+  }
+}
+
 function _evalChildren(inst, out) {
   inst._prevChildren = inst._children || [];
   for (let i = 0; i < inst._prevChildren.length; i++) {
@@ -36,15 +74,37 @@ function _evalChildren(inst, out) {
   inst._childCursor = 0;
   const prevOwner = _renderOwner;
   _renderOwner = inst;
+  let nodes = null;
   try {
-    return toNodes(out);
+    nodes = toNodes(out);
+    return nodes;
   } finally {
     _renderOwner = prevOwner;
     const prev = inst._prevChildren;
     if (prev && prev.length) {
       for (let i = 0; i < prev.length; i++) {
         const c = prev[i];
-        if (c && !c._reused && c.anchor && typeof c.anchor.__nnDispose === "function") {
+        if (!c || c._reused) continue;
+        // Cached Pure AOT subtrees return their live DOM nodes directly without re-invoking
+        // nested compat constructors. Preserve any child instance whose live anchor or node
+        // is still contained in the returned nodes instead of disposing it.
+        const probe = _instFirstLiveNode(c);
+        if (nodes && probe) {
+          let stillPresent = false;
+          for (let j = 0; j < nodes.length; j++) {
+            const n = nodes[j];
+            if (n === probe || (n && n.nodeType === 1 && n.contains(probe))) {
+              stillPresent = true;
+              break;
+            }
+          }
+          if (stillPresent) {
+            _markTreeReused(c);
+            inst._children.push(c);
+            continue;
+          }
+        }
+        if (c.anchor && typeof c.anchor.__nnDispose === "function") {
           c.anchor.__nnDispose();
         }
       }
@@ -87,9 +147,12 @@ function _disposeNodes(nodes) {
   }
 }
 
-function _flushEffects(inst) {
-  if (inst.disposed || inst.pendingEffects.length === 0) return;
-  const list = inst.pendingEffects.splice(0, inst.pendingEffects.length);
+const _layoutEffectQueue = [];
+const _passiveEffectQueue = [];
+let _effectFlushScheduled = false;
+
+function _runEffectList(inst, list) {
+  if (inst.disposed || list.length === 0) return;
   for (let i = 0; i < list.length; i++) {
     const h = list[i];
     if (typeof h.cleanup === "function") {
@@ -102,6 +165,43 @@ function _flushEffects(inst) {
     } catch (err) {
       console.error("[native-next] compat effect error:", err);
     }
+  }
+}
+
+function _flushEffects(inst) {
+  if (inst.disposed) return;
+  if (inst.pendingLayoutEffects && inst.pendingLayoutEffects.length > 0) {
+    _runEffectList(inst, inst.pendingLayoutEffects.splice(0, inst.pendingLayoutEffects.length));
+  }
+  if (inst.pendingEffects && inst.pendingEffects.length > 0) {
+    _runEffectList(inst, inst.pendingEffects.splice(0, inst.pendingEffects.length));
+  }
+}
+
+function _queueEffects(inst) {
+  if (inst.pendingLayoutEffects && inst.pendingLayoutEffects.length > 0) {
+    _layoutEffectQueue.push(inst);
+  }
+  if (inst.pendingEffects && inst.pendingEffects.length > 0) {
+    _passiveEffectQueue.push(inst);
+  }
+  if (!_effectFlushScheduled && (_layoutEffectQueue.length > 0 || _passiveEffectQueue.length > 0)) {
+    _effectFlushScheduled = true;
+    queueMicrotask(() => {
+      _effectFlushScheduled = false;
+      while (_layoutEffectQueue.length > 0) {
+        const cur = _layoutEffectQueue.shift();
+        if (cur && !cur.disposed && cur.pendingLayoutEffects.length > 0) {
+          _runEffectList(cur, cur.pendingLayoutEffects.splice(0, cur.pendingLayoutEffects.length));
+        }
+      }
+      while (_passiveEffectQueue.length > 0) {
+        const cur = _passiveEffectQueue.shift();
+        if (cur && !cur.disposed && cur.pendingEffects.length > 0) {
+          _runEffectList(cur, cur.pendingEffects.splice(0, cur.pendingEffects.length));
+        }
+      }
+    });
   }
 }
 
@@ -127,7 +227,7 @@ function _tagOwner(nodes, inst) {
   if (!nodes) return;
   for (let i = 0; i < nodes.length; i++) {
     const n = nodes[i];
-    if (n && n !== inst.anchor) n.__nnOwnerInst = inst;
+    if (n && n !== inst.anchor && !n.__nnOwnerInst) n.__nnOwnerInst = inst;
   }
 }
 
@@ -166,23 +266,22 @@ function _morphNode(oldNode, newNode) {
   // Sync attributes in-place
   const oldAttrs = oldNode.attributes;
   const newAttrs = newNode.attributes;
-  for (let i = oldAttrs.length - 1; i >= 0; i--) {
-    const name = oldAttrs[i].name;
-    if (!newNode.hasAttribute(name)) oldNode.removeAttribute(name);
+  if (oldAttrs.length > 0 || newAttrs.length > 0) {
+    for (let i = oldAttrs.length - 1; i >= 0; i--) {
+      const name = oldAttrs[i].name;
+      if (!newNode.hasAttribute(name)) oldNode.removeAttribute(name);
+    }
+    for (let i = 0; i < newAttrs.length; i++) {
+      const a = newAttrs[i];
+      if (oldNode.getAttribute(a.name) !== a.value) oldNode.setAttribute(a.name, a.value);
+    }
   }
-  for (let i = 0; i < newAttrs.length; i++) {
-    const a = newAttrs[i];
-    if (oldNode.getAttribute(a.name) !== a.value) oldNode.setAttribute(a.name, a.value);
-  }
-  // Sync DOM properties (value, checked, selected, disabled)
-  if ("value" in oldNode && "value" in newNode && oldNode.value !== newNode.value) {
-    oldNode.value = newNode.value;
-  }
-  if ("checked" in oldNode && "checked" in newNode && oldNode.checked !== newNode.checked) {
-    oldNode.checked = newNode.checked;
-  }
-  if ("selected" in oldNode && "selected" in newNode && oldNode.selected !== newNode.selected) {
-    oldNode.selected = newNode.selected;
+  // Sync DOM properties only on form elements (avoids 3 prototype-chain `in` lookups on every SVG/div/span)
+  const tag = oldNode.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "OPTION") {
+    if (oldNode.value !== newNode.value) oldNode.value = newNode.value;
+    if (tag === "INPUT" && oldNode.checked !== newNode.checked) oldNode.checked = newNode.checked;
+    if (tag === "OPTION" && oldNode.selected !== newNode.selected) oldNode.selected = newNode.selected;
   }
   // Sync indirected event handlers in-place (zero listener churn)
   const oldEvs = oldNode.__nnEvs;
@@ -211,6 +310,11 @@ function _morphNode(oldNode, newNode) {
     newNode.__nnRef.current = oldNode;
     oldNode.__nnRef = newNode.__nnRef;
   }
+  // If oldNode hosts React portals (e.g. Recharts ZIndexSvgPortal <g> layers) and newNode has
+  // no direct React children, preserve the portaled DOM subtree instead of wiping it out.
+  if (oldNode.__nnPortalTarget && newNode.childNodes.length === 0) {
+    return oldNode;
+  }
   // Morph children in-place using boundary-preserving reconciliation
   _reconcileNodes(oldNode, Array.from(oldNode.childNodes), Array.from(newNode.childNodes), null);
   return oldNode;
@@ -219,14 +323,30 @@ function _morphNode(oldNode, newNode) {
 function _reconcileNodes(parent, prevNodes, nextNodes, anchor) {
   const prev = prevNodes || [];
   const rawNext = nextNodes || [];
-  const resolvedNext = new Array(rawNext.length);
+  const prevSet = new Set(prev);
+  const resolvedNext = [];
   const nextSet = new Set();
   for (let i = 0; i < rawNext.length; i++) {
     const n = rawNext[i] && rawNext[i].__nnReuseOf ? rawNext[i].__nnReuseOf : rawNext[i];
-    resolvedNext[i] = n;
-    if (n) nextSet.add(n);
+    if (!n) continue;
+    // If a cached Pure AOT subtree returns a live component anchor that is already in `parent`
+    // without re-invoking that component, expand its currently live owned nodes before the anchor
+    // so dynamically-mounted portals / child updates are preserved instead of disposed.
+    if (!rawNext[i].__nnReuseOf && n.__nnInst && n === n.__nnInst.anchor && !n.__nnInst.disposed) {
+      const owned = _collectLiveNodes(n.__nnInst.nodes, parent, n.__nnInst);
+      for (let k = 0; k < owned.length; k++) {
+        const ok = owned[k];
+        if (ok && ok !== n && !nextSet.has(ok)) {
+          resolvedNext.push(ok);
+          nextSet.add(ok);
+        }
+      }
+    }
+    if (!nextSet.has(n)) {
+      resolvedNext.push(n);
+      nextSet.add(n);
+    }
   }
-  const prevSet = new Set(prev);
 
   // Phase 1: Match each desired node against either its exact reused node or an available
   // morphable previous node (never stealing a node owned by a different reused component).
@@ -275,6 +395,7 @@ function _reconcileNodes(parent, prevNodes, nextNodes, anchor) {
     const pk = prev[i];
     if (!pk || finalSet.has(pk)) continue;
     if (pk.__nnInst && pk.__nnInst._reused) continue;
+    if (pk.__nnOwnerInst && pk.__nnOwnerInst._reused) continue;
     if (typeof pk.__nnDispose === "function") pk.__nnDispose();
     if (pk.parentNode === parent) pk.remove();
   }
@@ -326,7 +447,9 @@ function _scheduleRerender(inst) {
   inst.scheduled = true;
   queueMicrotask(() => {
     inst.scheduled = false;
-    if (inst.disposed || !inst.anchor || !inst.anchor.parentNode) return;
+    if (inst.disposed) return;
+    const boundary = _findAnchorBoundary(inst);
+    if (!boundary) return;
     runCtx(inst.ctxSnap, () => {
       const prevNodes = inst.nodes;
       const prevInst = _currentInst;
@@ -341,6 +464,9 @@ function _scheduleRerender(inst) {
       } finally {
         _currentInst = prevInst;
       }
+      const parent = boundary.parent;
+      const refNode = boundary.refNode;
+      const livePrev = parent ? _collectLiveNodes(prevNodes, parent, inst) : prevNodes;
       _suppressRefs++;
       let nextNodes;
       try {
@@ -348,11 +474,13 @@ function _scheduleRerender(inst) {
       } finally {
         _suppressRefs--;
       }
-      const parent = inst.anchor.parentNode;
       if (parent) {
-        const livePrev = _collectLiveNodes(prevNodes, parent, inst);
-        inst.nodes = _reconcileNodes(parent, livePrev, nextNodes, inst.anchor);
+        _tagOwner(nextNodes, inst);
+        inst.nodes = _reconcileNodes(parent, livePrev, nextNodes, refNode);
         _tagOwner(inst.nodes, inst);
+        if (!boundary.hasAnchor && inst.nodes.length === 0) {
+          parent.insertBefore(inst.anchor, refNode && refNode.parentNode === parent ? refNode : null);
+        }
       }
       _flushEffects(inst);
       if (inst.classInst) {
@@ -465,11 +593,14 @@ export function createElement(type, props, ...rest) {
         let classInst = null;
         const invoke = () => {
           if (isClass) {
+            const ctxVal = type.contextType ? useContext(type.contextType) : undefined;
             if (!classInst) {
-              classInst = new type(callProps);
+              classInst = new type(callProps, ctxVal);
+              if (type.contextType) classInst.context = ctxVal;
               classInst._nnInst = inst;
             } else {
               classInst.props = callProps;
+              if (type.contextType) classInst.context = ctxVal;
             }
             return classInst.render();
           }
@@ -534,12 +665,15 @@ export function createElement(type, props, ...rest) {
           // `_morphNode` preserves `reused.anchor` in-place and `_transferOwnership` updates `reused.nodes`.
           reused.nodes = nextNodes;
           _tagOwner(nextNodes, reused);
-          if (reused.pendingEffects.length > 0) {
-            queueMicrotask(() => _flushEffects(reused));
+          if (reused.pendingLayoutEffects.length > 0 || reused.pendingEffects.length > 0) {
+            _queueEffects(reused);
           }
-          const keepMarker = document.createComment("");
-          keepMarker.__nnReuseOf = reused.anchor;
-          return [...nextNodes, keepMarker];
+          if (reused.anchor && reused.anchor.parentNode) {
+            const keepMarker = document.createComment("");
+            keepMarker.__nnReuseOf = reused.anchor;
+            return [...nextNodes, keepMarker];
+          }
+          return nextNodes.length > 0 ? nextNodes : [reused.anchor];
         }
 
         const inst = {
@@ -552,53 +686,97 @@ export function createElement(type, props, ...rest) {
           _childCursor: 0,
           hooks: [],
           idx: 0,
+          pendingLayoutEffects: [],
           pendingEffects: [],
           unsubs: [],
           ctxSubs: null,
           classInst: null,
           classPrevProps: callProps,
           classPrevState: null,
-          anchor: document.createComment(""),
+          anchor: null,
           nodes: [],
-          ctxSnap: snapCtx(),
+          ctxSnap: null,
           scheduled: false,
           disposed: false,
           setProps(np) { callProps = np; },
           invoke,
         };
-        inst.anchor.__nnInst = inst;
-        inst.anchor.__nnUpdateProps = (nextProps) => {
-          callProps = nextProps ? { ...nextProps } : {};
-          _scheduleRerender(inst);
-        };
-        inst.anchor.__nnDispose = () => {
-          if (inst.disposed) return;
-          inst.disposed = true;
-          if (inst.classInst && typeof inst.classInst.componentWillUnmount === "function") {
-            try { inst.classInst.componentWillUnmount(); } catch {}
-          }
-          if (inst._children && inst._children.length) {
-            for (let i = 0; i < inst._children.length; i++) {
-              const ch = inst._children[i];
-              if (ch && ch.anchor && typeof ch.anchor.__nnDispose === "function") ch.anchor.__nnDispose();
-            }
-            inst._children.length = 0;
-          }
-          for (let i = 0; i < inst.unsubs.length; i++) {
-            try { inst.unsubs[i](); } catch {}
-          }
-          inst.unsubs.length = 0;
-          for (let i = 0; i < inst.hooks.length; i++) {
-            const h = inst.hooks[i];
-            if (h && typeof h.cleanup === "function") {
-              try { h.cleanup(); } catch {}
-            }
-          }
-          _disposeNodes(_collectLiveNodes(inst.nodes, inst.anchor ? inst.anchor.parentNode : null, inst));
-          inst.nodes = [];
-        };
-        onCleanup(inst.anchor.__nnDispose);
 
+        const initAnchor = () => {
+          inst.ctxSnap = snapCtx();
+          inst.anchor = document.createComment("");
+          inst.anchor.__nnInst = inst;
+          inst.anchor.__nnUpdateProps = (nextProps) => {
+            callProps = nextProps ? { ...nextProps } : {};
+            _scheduleRerender(inst);
+          };
+          inst.anchor.__nnDispose = () => {
+            if (inst.disposed) return;
+            inst.disposed = true;
+            if (inst.classInst && typeof inst.classInst.componentWillUnmount === "function") {
+              try { inst.classInst.componentWillUnmount(); } catch {}
+            }
+            if (inst._children && inst._children.length) {
+              for (let i = 0; i < inst._children.length; i++) {
+                const ch = inst._children[i];
+                if (ch && ch.anchor && typeof ch.anchor.__nnDispose === "function") ch.anchor.__nnDispose();
+              }
+              inst._children.length = 0;
+            }
+            for (let i = 0; i < inst.unsubs.length; i++) {
+              try { inst.unsubs[i](); } catch {}
+            }
+            inst.unsubs.length = 0;
+            for (let i = 0; i < inst.hooks.length; i++) {
+              const h = inst.hooks[i];
+              if (h && typeof h.cleanup === "function") {
+                try { h.cleanup(); } catch {}
+              }
+            }
+            _disposeNodes(_collectLiveNodes(inst.nodes, inst.anchor ? inst.anchor.parentNode : null, inst));
+            inst.nodes = [];
+          };
+          onCleanup(inst.anchor.__nnDispose);
+        };
+
+        // Fast path: non-class component with no hooks & no context subscriptions skips
+        // comment-node creation, ctxSnap, and cleanup registration completely.
+        if (!isClass) {
+          const prevInst = _currentInst;
+          _currentInst = inst;
+          let out;
+          try {
+            out = invoke();
+          } finally {
+            _currentInst = prevInst;
+          }
+          if (inst.hooks.length === 0 && !inst.ctxSubs) {
+            return out;
+          }
+          initAnchor();
+          if (parentOwner) {
+            parentOwner._children.push(inst);
+            parentOwner._childCursor++;
+          }
+          const nodes = _evalChildren(inst, out);
+          inst.nodes = nodes;
+          _tagOwner(nodes, inst);
+          if (inst.pendingLayoutEffects.length > 0 || inst.pendingEffects.length > 0) {
+            _queueEffects(inst);
+          }
+          if (nodes.length > 0) {
+            if (parentOwner) return nodes;
+            const last = nodes[nodes.length - 1];
+            if (last && !last.__nnUpdateProps && !last.__nnDispose) {
+              last.__nnUpdateProps = inst.anchor.__nnUpdateProps;
+              last.__nnDispose = inst.anchor.__nnDispose;
+              return nodes;
+            }
+          }
+          return [...nodes, inst.anchor];
+        }
+
+        initAnchor();
         const renderWithBoundary = () => {
           const prevInst = _currentInst;
           _currentInst = inst;
@@ -632,32 +810,6 @@ export function createElement(type, props, ...rest) {
           }
         };
 
-        // Fast path: non-class component with no hooks & no context subscriptions skips reactive anchor.
-        if (!isClass) {
-          const prevInst = _currentInst;
-          _currentInst = inst;
-          let out;
-          try {
-            out = invoke();
-          } finally {
-            _currentInst = prevInst;
-          }
-          if (inst.hooks.length === 0 && !inst.ctxSubs) {
-            return out;
-          }
-          if (parentOwner) {
-            parentOwner._children.push(inst);
-            parentOwner._childCursor++;
-          }
-          const nodes = _evalChildren(inst, out);
-          inst.nodes = nodes;
-          _tagOwner(nodes, inst);
-          if (inst.pendingEffects.length > 0) {
-            queueMicrotask(() => _flushEffects(inst));
-          }
-          return [...nodes, inst.anchor];
-        }
-
         if (parentOwner) {
           parentOwner._children.push(inst);
           parentOwner._childCursor++;
@@ -672,7 +824,16 @@ export function createElement(type, props, ...rest) {
             }
           });
         }
-        return [inst.start, ...nodes, inst.anchor];
+        if (nodes.length > 0) {
+          if (parentOwner) return nodes;
+          const last = nodes[nodes.length - 1];
+          if (last && !last.__nnUpdateProps && !last.__nnDispose) {
+            last.__nnUpdateProps = inst.anchor.__nnUpdateProps;
+            last.__nnDispose = inst.anchor.__nnDispose;
+            return nodes;
+          }
+        }
+        return [...nodes, inst.anchor];
       },
     };
   }
@@ -735,8 +896,7 @@ export function cloneElement(el, props, ...rest) {
   const isSVG = clone.namespaceURI === SVG_NS;
   if (props) {
     for (const k in props) applyProp(clone, k, props[k], isSVG);
-    if (typeof props.ref === "function") props.ref(clone);
-    else if (props.ref && typeof props.ref === "object") props.ref.current = clone;
+    if (props.ref != null) clone.__nnRef = props.ref;
   }
   if (rest.length > 0) {
     const nodes = toNodes(rest);
@@ -835,7 +995,14 @@ export function createContext(defaultValue) {
           if (sub !== _currentInst && !sub.disposed) {
             const hadVal = sub.ctxSnap ? sub.ctxSnap.get(ctx) : undefined;
             if (!Object.is(hadVal, nextVal)) {
-              if (sub.ctxSnap) sub.ctxSnap.set(ctx, nextVal);
+              if (sub.ctxSnap) {
+                if (sub.ctxSnap._shared) {
+                  const copy = new Map(sub.ctxSnap);
+                  if (sub.ctxSnap._owners) copy._owners = sub.ctxSnap._owners;
+                  sub.ctxSnap = copy;
+                }
+                sub.ctxSnap.set(ctx, nextVal);
+              }
               _scheduleRerender(sub);
             }
           }
@@ -983,28 +1150,35 @@ export function useCallback(fn, deps) {
   return useMemo(() => fn, deps);
 }
 
-export function useEffect(fn, deps) {
+function _registerEffect(fn, deps, isLayout) {
   const inst = _currentInst;
   if (!inst) {
     if (typeof fn === "function") fn();
     return;
   }
   const idx = inst.idx++;
+  const queue = isLayout ? inst.pendingLayoutEffects : inst.pendingEffects;
   if (idx >= inst.hooks.length) {
     const h = { fn, deps, cleanup: null };
     inst.hooks.push(h);
-    inst.pendingEffects.push(h);
+    queue.push(h);
     return;
   }
   const h = inst.hooks[idx];
   h.fn = fn;
   if (!deps || _depsChanged(h.deps, deps)) {
     h.deps = deps;
-    inst.pendingEffects.push(h);
+    queue.push(h);
   }
 }
 
-export const useLayoutEffect = useEffect;
+export function useEffect(fn, deps) {
+  _registerEffect(fn, deps, false);
+}
+
+export function useLayoutEffect(fn, deps) {
+  _registerEffect(fn, deps, true);
+}
 
 export function flushSync(fn) {
   return typeof fn === "function" ? fn() : undefined;
@@ -1015,8 +1189,9 @@ export function unstable_batchedUpdates(fn, arg) {
 }
 
 export class Component {
-  constructor(props) {
+  constructor(props, context) {
     this.props = props || {};
+    this.context = context;
     this.state = null;
   }
   setState(partial, cb) {
@@ -1110,7 +1285,7 @@ export function useEffectEvent(fn) {
   return fn;
 }
 
-export const useInsertionEffect = useEffect;
+export const useInsertionEffect = useLayoutEffect;
 
 export function useDeferredValue(value) {
   return value;
@@ -1333,6 +1508,7 @@ export function createPortal(node, container) {
         parentOwner._children.push(reused);
         parentOwner._childCursor++;
         if (container && reused.container !== container) {
+          container.__nnPortalTarget = true;
           const existing = _collectLiveNodes(reused.nodes, reused.container, reused);
           container.append(...existing, reused.portalEnd);
           reused.container = container;
@@ -1346,11 +1522,14 @@ export function createPortal(node, container) {
         }
         if (reused.container && reused.portalEnd.parentNode === reused.container) {
           const livePrev = _collectLiveNodes(reused.nodes, reused.container, reused);
+          _tagOwner(nextNodes, reused);
           reused.nodes = _reconcileNodes(reused.container, livePrev, nextNodes, reused.portalEnd);
+          _tagOwner(reused.nodes, reused);
         } else if (reused.container) {
           reused.container.append(...nextNodes, reused.portalEnd);
           for (let i = 0; i < nextNodes.length; i++) _attachRefs(nextNodes[i]);
           reused.nodes = nextNodes;
+          _tagOwner(reused.nodes, reused);
         } else {
           reused.nodes = nextNodes;
         }
@@ -1394,7 +1573,9 @@ export function createPortal(node, container) {
       }
       const nodes = _evalChildren(portalInst, node);
       portalInst.nodes = nodes;
+      _tagOwner(nodes, portalInst);
       if (container) {
+        container.__nnPortalTarget = true;
         container.append(...nodes, portalInst.portalEnd);
         if (_suppressRefs > 0) {
           for (let i = 0; i < nodes.length; i++) _attachRefs(nodes[i]);

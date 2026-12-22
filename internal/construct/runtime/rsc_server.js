@@ -572,7 +572,7 @@ function renderTagAttrs(props, defaults = {}) {
   return out;
 }
 
-export async function renderRSCRoute({ Layouts = [], Page, Slots = {}, generateMetadata, metadata, params = {}, searchParams = {}, entryJS = "", entryCSS = "", fontPreloads = [], title = "Native Next App", dataMode = false }) {
+export async function renderRSCRoute({ Layouts = [], Page, Slots = {}, generateMetadata, metadata, params = {}, searchParams = {}, entryJS = "", entryCSS = "", fontPreloads = [], modulePreloads = [], title = "Native Next App", dataMode = false }) {
   const ctx = { nextPromiseId: 0, pending: [], htmlProps: null, bodyProps: null };
   const routeProps = {
     params: Promise.resolve(params || {}),
@@ -654,6 +654,10 @@ export async function renderRSCRoute({ Layouts = [], Page, Slots = {}, generateM
       preloadTags += `<link rel="preload" href="${escAttr(fp.href)}" as="font"${mime} crossorigin="anonymous">`;
     }
   }
+  for (let i = 0; i < (modulePreloads || []).length; i++) {
+    const mp = modulePreloads[i];
+    if (mp) preloadTags += `<link rel="modulepreload" href="${escAttr(mp)}">`;
+  }
   const cssTag = entryCSS ? `<link rel="stylesheet" href="${escAttr(entryCSS)}">` : "";
   const jsTag = entryJS ? `<script type="module" src="${escAttr(entryJS)}"></script>` : "";
   const htmlAttrs = renderTagAttrs(ctx.htmlProps, { lang: "en" });
@@ -693,7 +697,7 @@ export async function renderRSCRoute({ Layouts = [], Page, Slots = {}, generateM
 }
 
 // Compile-time full raw HTML renderer for static routes (SSG).
-export async function renderStaticPage({ urlPath = "/", Layouts = [], Page, Slots = {}, metadata, entryJS = "", entryCSS = "", fontPreloads = [], title = "Native Next App", desc = "" }) {
+export async function renderStaticPage({ urlPath = "/", Layouts = [], Page, Slots = {}, metadata, entryJS = "", entryCSS = "", fontPreloads = [], modulePreloads = [], title = "Native Next App", desc = "" }) {
   __setSsgPathname(urlPath);
   const ctx = { nextPromiseId: 0, pending: [], htmlProps: null, bodyProps: null };
   const routeProps = {
@@ -732,6 +736,10 @@ export async function renderStaticPage({ urlPath = "/", Layouts = [], Page, Slot
   let gfontTags = "";
   for (const { href, css } of _ssgGoogleFonts.values()) {
     gfontTags += `<link rel="stylesheet" href="${escAttr(href)}"><style>${css}</style>`;
+  }
+  for (let i = 0; i < (modulePreloads || []).length; i++) {
+    const mp = modulePreloads[i];
+    if (mp) preloadTags += `<link rel="modulepreload" href="${escAttr(mp)}">`;
   }
   const cssTag = entryCSS ? `<link rel="stylesheet" href="${escAttr(entryCSS)}">` : "";
   const jsTag = entryJS ? `<script type="module" src="${escAttr(entryJS)}"></script>` : "";

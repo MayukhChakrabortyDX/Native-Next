@@ -576,6 +576,8 @@ export default function ListDemo() {
       <ul>{items.map((x: any) => <li key={x.id}>{x.name}</li>)}</ul>
       <div>{show && <span>Visible</span>}</div>
       <p>Prefix {items.map((x: any) => <em key={x.id}>{x.name}</em>)}</p>
+      <article>{show && <b>Hi</b>}<footer>Fixed</footer></article>
+      <aside>{show && <i>One</i>}{items.map((x: any) => <u key={x.id}>{x.name}</u>)}</aside>
     </section>
   );
 }`
@@ -583,17 +585,20 @@ export default function ListDemo() {
 	if len(res.Diagnostics) > 0 {
 		t.Fatalf("unexpected diagnostics: %+v", res.Diagnostics)
 	}
-	if strings.Contains(res.Code, "<ul><!></ul>") {
-		t.Fatalf("expected anchorless <ul></ul> for containerized loop, got:\n%s", res.Code)
-	}
 	if !strings.Contains(res.Code, "<ul></ul>") {
-		t.Fatalf("expected <ul></ul> in template, got:\n%s", res.Code)
+		t.Fatalf("expected anchorless <ul></ul> for sole containerized loop, got:\n%s", res.Code)
 	}
-	if strings.Contains(res.Code, "<div><!></div>") {
-		t.Fatalf("expected anchorless <div></div> for containerized conditional, got:\n%s", res.Code)
+	if !strings.Contains(res.Code, "<div></div>") {
+		t.Fatalf("expected anchorless <div></div> for sole containerized conditional, got:\n%s", res.Code)
 	}
-	if !strings.Contains(res.Code, "<p>Prefix <!></p>") {
-		t.Fatalf("expected comment anchor when adjacent sibling exists, got:\n%s", res.Code)
+	if !strings.Contains(res.Code, "<p>Prefix </p>") {
+		t.Fatalf("expected anchorless <p>Prefix </p> for end-of-container dynamic child, got:\n%s", res.Code)
+	}
+	if !strings.Contains(res.Code, "<article><footer>Fixed</footer></article>") {
+		t.Fatalf("expected fixed sibling <footer> to act as anchor with zero comment nodes, got:\n%s", res.Code)
+	}
+	if !strings.Contains(res.Code, "<aside><!></aside>") {
+		t.Fatalf("expected exactly ONE fallback comment between two adjacent dynamic slots, got:\n%s", res.Code)
 	}
 }
 

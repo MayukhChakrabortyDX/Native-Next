@@ -27,6 +27,7 @@ func prerenderStaticRoutes(
 	app *construct.App,
 	entryJS, entryCSS string,
 	fontPreloads []vercel.FontPreload,
+	modulePreloads []string,
 	origTSAliases map[string]string,
 ) map[string]bool {
 	rendered := map[string]bool{}
@@ -73,6 +74,10 @@ func prerenderStaticRoutes(
 	if len(fontPreloads) == 0 {
 		fontPreloadsJSON = []byte("[]")
 	}
+	modulePreloadsJSON, _ := json.Marshal(modulePreloads)
+	if len(modulePreloads) == 0 {
+		modulePreloadsJSON = []byte("[]")
+	}
 
 	var sb strings.Builder
 	sb.WriteString("import fs from \"node:fs\";\n")
@@ -93,6 +98,7 @@ func prerenderStaticRoutes(
 	sb.WriteString(fmt.Sprintf("const _entryJS = %q;\n", entryJS))
 	sb.WriteString(fmt.Sprintf("const _entryCSS = %q;\n", entryCSS))
 	sb.WriteString(fmt.Sprintf("const _fontPreloads = %s;\n", string(fontPreloadsJSON)))
+	sb.WriteString(fmt.Sprintf("const _modulePreloads = %s;\n", string(modulePreloadsJSON)))
 	sb.WriteString(fmt.Sprintf("const _rootDesc = %q;\n", tr.RootDesc))
 	sb.WriteString("const _ok = [];\n")
 	for i, sr := range routes {
@@ -116,6 +122,7 @@ func prerenderStaticRoutes(
 		sb.WriteString("    entryJS: _entryJS,\n")
 		sb.WriteString("    entryCSS: _entryCSS,\n")
 		sb.WriteString("    fontPreloads: _fontPreloads,\n")
+		sb.WriteString("    modulePreloads: _modulePreloads,\n")
 		sb.WriteString(fmt.Sprintf("    title: %q,\n", sr.Title))
 		sb.WriteString("    desc: _rootDesc,\n")
 		sb.WriteString("  });\n")

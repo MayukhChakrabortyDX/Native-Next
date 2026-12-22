@@ -725,12 +725,24 @@ func RewriteExprIdentifiers(expr string, signals map[string]string, memos map[st
 			walk(n.AsJsxAttribute().Initializer, shadowed)
 			return
 		case KindJsxSelfClosingElement:
-			walk(n.AsJsxSelfClosingElement().Attributes, shadowed)
+			el := n.AsJsxSelfClosingElement()
+			if el.TagName != nil && el.TagName.Kind == ast.KindPropertyAccessExpression {
+				walk(el.TagName, shadowed)
+			}
+			walk(el.Attributes, shadowed)
 			return
 		case ast.KindJsxOpeningElement:
-			walk(n.AsJsxOpeningElement().Attributes, shadowed)
+			el := n.AsJsxOpeningElement()
+			if el.TagName != nil && el.TagName.Kind == ast.KindPropertyAccessExpression {
+				walk(el.TagName, shadowed)
+			}
+			walk(el.Attributes, shadowed)
 			return
 		case ast.KindJsxClosingElement:
+			el := n.AsJsxClosingElement()
+			if el.TagName != nil && el.TagName.Kind == ast.KindPropertyAccessExpression {
+				walk(el.TagName, shadowed)
+			}
 			return
 		case KindShorthandProperty:
 			sp := n.AsShorthandPropertyAssignment()
@@ -1400,12 +1412,24 @@ func RewriteBodyIdentifiers(body string, signals map[string]string, memos map[st
 			walk(n.AsJsxAttribute().Initializer, shadowed)
 			return
 		case KindJsxSelfClosingElement:
-			walk(n.AsJsxSelfClosingElement().Attributes, shadowed)
+			el := n.AsJsxSelfClosingElement()
+			if el.TagName != nil && el.TagName.Kind == ast.KindPropertyAccessExpression {
+				walk(el.TagName, shadowed)
+			}
+			walk(el.Attributes, shadowed)
 			return
 		case ast.KindJsxOpeningElement:
-			walk(n.AsJsxOpeningElement().Attributes, shadowed)
+			el := n.AsJsxOpeningElement()
+			if el.TagName != nil && el.TagName.Kind == ast.KindPropertyAccessExpression {
+				walk(el.TagName, shadowed)
+			}
+			walk(el.Attributes, shadowed)
 			return
 		case ast.KindJsxClosingElement:
+			el := n.AsJsxClosingElement()
+			if el.TagName != nil && el.TagName.Kind == ast.KindPropertyAccessExpression {
+				walk(el.TagName, shadowed)
+			}
 			return
 		case KindShorthandProperty:
 			sp := n.AsShorthandPropertyAssignment()
@@ -1935,6 +1959,68 @@ func FindDerivedConsts(body string) []DerivedConst {
 	if stmts == nil {
 		return nil
 	}
+	// Collect identifiers that are mutated in-place anywhere in the component body
+	// (e.g. `byCategory[k] = ...`, `byCategory[k].push(...)`, `arr.push(...)`, `map.set(...)`).
+	// Mutated locals MUST keep a single object identity and must NOT be lifted into
+	// fresh-allocating derived getters `const x = () => ({ ... })`.
+	mutated := map[string]bool{}
+	mutatingMethods := map[string]bool{
+		"push": true, "pop": true, "shift": true, "unshift": true,
+		"splice": true, "sort": true, "reverse": true, "fill": true,
+		"set": true, "add": true, "delete": true, "clear": true,
+	}
+	rootIdent := func(n *Node) string {
+		cur := UnwrapParens(n)
+		for cur != nil {
+			switch cur.Kind {
+			case KindIdentifier:
+				return cur.AsIdentifier().Text
+			case ast.KindPropertyAccessExpression:
+				cur = UnwrapParens(cur.AsPropertyAccessExpression().Expression)
+			case ast.KindElementAccessExpression:
+				cur = UnwrapParens(cur.AsElementAccessExpression().Expression)
+			case ast.KindNonNullExpression:
+				cur = UnwrapParens(cur.AsNonNullExpression().Expression)
+			case ast.KindAsExpression:
+				cur = UnwrapParens(cur.AsAsExpression().Expression)
+			default:
+				return ""
+			}
+		}
+		return ""
+	}
+	var scanMutations func(n *Node)
+	scanMutations = func(n *Node) {
+		if n == nil {
+			return
+		}
+		switch n.Kind {
+		case ast.KindBinaryExpression:
+			be := n.AsBinaryExpression()
+			if be.OperatorToken != nil && be.OperatorToken.Kind >= ast.KindFirstAssignment && be.OperatorToken.Kind <= ast.KindLastAssignment {
+				if id := rootIdent(be.Left); id != "" {
+					mutated[id] = true
+				}
+			}
+		case KindCallExpression:
+			ce := n.AsCallExpression()
+			callee := UnwrapParens(ce.Expression)
+			if callee != nil && callee.Kind == ast.KindPropertyAccessExpression {
+				pa := callee.AsPropertyAccessExpression()
+				if pa.Name() != nil && mutatingMethods[pa.Name().Text()] {
+					if id := rootIdent(pa.Expression); id != "" {
+						mutated[id] = true
+					}
+				}
+			}
+		}
+		n.ForEachChild(func(child *Node) bool {
+			scanMutations(child)
+			return false
+		})
+	}
+	scanMutations(blk)
+
 	var out []DerivedConst
 	for _, st := range stmts.Nodes {
 		if st.Kind != KindVariableStatement {
@@ -1950,6 +2036,9 @@ func FindDerivedConsts(body string) []DerivedConst {
 		}
 		vd := dl.Declarations.Nodes[0].AsVariableDeclaration()
 		if vd.Name() == nil || vd.Name().Kind != KindIdentifier || vd.Initializer == nil {
+			continue
+		}
+		if mutated[vd.Name().AsIdentifier().Text] {
 			continue
 		}
 		init := UnwrapParens(vd.Initializer)

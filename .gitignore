@@ -1,6 +1,6 @@
 # Compiled binaries & Go build artifacts
-ncc
-ncc.exe
+/ncc
+/ncc.exe
 *.exe
 *.dll
 *.so
