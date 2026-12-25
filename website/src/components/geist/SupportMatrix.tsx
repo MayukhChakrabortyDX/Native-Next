@@ -12,15 +12,16 @@ export interface SupportRow {
 }
 
 const ROWS: SupportRow[] = [
-  { category: "React 19", feature: "useState / lazy initializer", status: "supported", notes: "AOT numeric slot $.v[i]." },
-  { category: "React 19", feature: "useEffect / explicit deps", status: "supported", notes: "AOT $e($, [...]) with sync cleanup." },
-  { category: "React 19", feature: "Arrow & const components", status: "supported", notes: "Lowered to hoisted <template>." },
-  { category: "React 19", feature: "Static .map() unrolling", status: "supported", notes: "Inlined into <template> HTML at build time." },
-  { category: "React 19", feature: "Suspense + use(promise)", status: "compat", notes: "Streamed RSC promises via window.__nn.resolve." },
-  { category: "React 19", feature: "Context, createPortal, useId", status: "compat", notes: "Per-owner WeakMap subs, reusable portals, stable IDs." },
-  { category: "React 19", feature: "Radix UI, @atomity/ui, motion", status: "compat", notes: "__nnCompatCall bridge + 4-phase reconciliation." },
+  { category: "React 19", feature: "useState / useReducer / useSyncExternalStore", status: "supported", notes: "Zero-VDOM Bitmask AOT with Object.is revert bailouts & destructured per-field tracking." },
+  { category: "React 19", feature: "useEffect / useLayoutEffect / useInsertionEffect", status: "supported", notes: "Bitmask-coalesced passive, sync pre-paint ($flSync), and pre-DOM-mutation phases." },
+  { category: "React 19", feature: "useMemo / useCallback / useEffectEvent", status: "supported", notes: "Phase 1.5 cached bitMemo, 0-bit static fast paths, live non-reactive event reads." },
+  { category: "React 19", feature: "useContext / useRef / useImperativeHandle", status: "supported", notes: "Direct cell subscriptions ($cx), React 19 ref-as-prop & callback ref cleanups ($ref)." },
+  { category: "React 19", feature: "useTransition / useDeferredValue / useOptimistic", status: "supported", notes: "Async ref-counted transitions ($trEnter/$trExit), 2-arg initialValue, auto-revert." },
+  { category: "React 19", feature: "useActionState / useFormStatus / useId / useDebugValue", status: "supported", notes: "FIFO form action queues, shared $formCtx, monotonic $id(), 0-byte stripped debug." },
+  { category: "React 19", feature: "Arrow & const components + static .map()", status: "supported", notes: "Lowered to hoisted lazy <template> with keyed in-place reconciliation." },
+  { category: "React 19", feature: "Suspense + use(Context | Promise)", status: "compat", notes: "Streamed RSC promises, conditional use(Context), and async ErrorBoundary propagation." },
+  { category: "React 19", feature: "Radix UI, @atomity/ui, motion, createPortal", status: "compat", notes: "__nnCompatCall bridge + 4-phase in-place morphing & reusable portals." },
   { category: "React 19", feature: "Class Component & ErrorBoundary", status: "compat", notes: "Lifecycle methods, static contextType, setState, getDerivedStateFromError." },
-  { category: "React 19", feature: "useFormStatus & useTransition", status: "compat", notes: "Pending state tracking." },
   { category: "React 19", feature: "React ≤18 deprecated APIs", status: "unsupported", notes: "Excluded by strict version lock." },
   { category: "React 19", feature: "Private Fiber internals", status: "unsupported", notes: "No Fiber reconciler." },
 

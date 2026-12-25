@@ -33,9 +33,9 @@ func TestCompileFixtureFiles(t *testing.T) {
 		if strings.Contains(res.Code, `from "react"`) {
 			t.Errorf("%s still imports react:\n%s", f, res.Code)
 		}
-		// Ensure no uncompiled JSX remains outside hoisted .innerHTML template strings
+		// Ensure no uncompiled JSX remains outside hoisted template strings
 		for _, line := range strings.Split(res.Code, "\n") {
-			if strings.Contains(line, ".innerHTML =") {
+			if strings.Contains(line, ".innerHTML =") || strings.Contains(line, "= template(") {
 				continue
 			}
 			if strings.Contains(line, "</") {
@@ -51,8 +51,8 @@ func TestCompileFixtureFiles(t *testing.T) {
 		if strings.Contains(f, "TodoList.tsx") && !strings.Contains(res.Code, ".__nnDispose") {
 			t.Errorf("%s did not emit synchronous unmount disposal (.__nnDispose):\n%s", f, res.Code)
 		}
-		if strings.Contains(f, "TodoList.tsx") && !strings.Contains(res.Code, "$f()") {
-			t.Errorf("%s did not allocate a flat state tree frame ($f()):\n%s", f, res.Code)
+		if strings.Contains(f, "TodoList.tsx") && !strings.Contains(res.Code, "_fl = (): void => {") {
+			t.Errorf("%s did not emit compile-time bitmask flush (_fl):\n%s", f, res.Code)
 		}
 		t.Logf("=== %s (templates=%d signals=%d) ===", f, res.Templates, res.Signals)
 	}
@@ -292,7 +292,7 @@ export function Counter() {
 }
 `
 		res := CompileFile("Counter.tsx", src)
-		if !strings.Contains(res.Code, "$.v[0] = (() => 40 + 2)()") {
+		if !strings.Contains(res.Code, "let n: any = (() => 40 + 2)()") {
 			t.Fatalf("expected lazy useState initializer to be invoked once:\n%s", res.Code)
 		}
 	})
@@ -315,11 +315,11 @@ export function Watcher() {
 }
 `
 		res := CompileFile("Watcher.tsx", src)
-		if !strings.Contains(res.Code, "$e($, [0], () => {") {
-			t.Fatalf("expected useEffect([a]) to subscribe ONLY to state slot [0]:\n%s", res.Code)
+		if !strings.Contains(res.Code, "if (_cm & 1) _ef$") {
+			t.Fatalf("expected useEffect([a]) to subscribe ONLY to state bit 1:\n%s", res.Code)
 		}
-		if strings.Contains(res.Code, "$e($, [0, 1]") || strings.Contains(res.Code, "$e($, [1]") {
-			t.Fatalf("expected b (slot 1) NOT to be subscribed when omitted from deps:\n%s", res.Code)
+		if strings.Contains(res.Code, "if (_cm & 3) _ef$") || strings.Contains(res.Code, "if (_cm & 2) _ef$") {
+			t.Fatalf("expected b (bit 2) NOT to be subscribed when omitted from deps:\n%s", res.Code)
 		}
 		foundWarn := false
 		for _, d := range res.Diagnostics {
@@ -530,11 +530,11 @@ export function OtpBox() {
 		}
 	}
 	for _, want := range []string{
-		"const isComplete = () => ($g($,0).length === 6);",
-		"const canSubmit = () => (isComplete() && !$g($,1));",
+		"const isComplete = () => (code.length === 6);",
+		"const canSubmit = () => (isComplete() && !busy);",
 		`addEventListener("paste",`,
 		", true);",
-		"$w($, () => { const _v: any = (!canSubmit());",
+		"if (_c & 3) {",
 	} {
 		if !strings.Contains(res.Code, want) {
 			t.Errorf("expected compiled output to contain %q\nCode:\n%s", want, res.Code)
@@ -557,10 +557,10 @@ export function Greeting() {
 }
 `
 	res := CompileFile("Greeting.tsx", src)
-	if !strings.Contains(res.Code, ".textContent = `This is a str ${($g($,0)) ?? \"\"} ${($g($,1)) ?? \"\"}`") {
+	if !strings.Contains(res.Code, ".textContent = `This is a str ${(v1) ?? \"\"} ${(v2) ?? \"\"}`") {
 		t.Fatalf("expected sole mixed text run to coalesce into single el.textContent template literal:\n%s", res.Code)
 	}
-	if !strings.Contains(res.Code, ".data = ` This is ${($g($,0)) ?? \"\"} ${($g($,1)) ?? \"\"}`") {
+	if !strings.Contains(res.Code, ".data = ` This is ${(v1) ?? \"\"} ${(v2) ?? \"\"}`") {
 		t.Fatalf("expected partial mixed text run to coalesce into single Text node template literal:\n%s", res.Code)
 	}
 }
@@ -628,19 +628,19 @@ export default function Counter() {
 		t.Fatalf("missing Badge or Counter:\n%s", res.Code)
 	}
 	badgeCode := res.Code[badgeIdx:counterIdx]
-	if strings.Contains(badgeCode, "$f(") {
-		t.Fatalf("Badge should NOT allocate a local state frame for borrowed prop:\n%s", badgeCode)
+	if strings.Contains(badgeCode, "$f(") || strings.Contains(badgeCode, "$w(") {
+		t.Fatalf("Badge should NOT allocate a local state frame or runtime watcher for static prop bitmask:\n%s", badgeCode)
 	}
-	if !strings.Contains(badgeCode, "$w(null,") {
-		t.Fatalf("Badge should bind borrowed prop directly via $w(null, ...):\n%s", badgeCode)
+	if !strings.Contains(badgeCode, ".$u = (_m: number): void => { if (_m & 1)") || !strings.Contains(badgeCode, "(Badge as any).$m = { count: 1 };") {
+		t.Fatalf("Badge should emit static prop bitmask $m and $u push hook:\n%s", badgeCode)
 	}
-	// Counter must pass count as a reactive getter pointing directly to parent frame slot 0
-	// and never re-construct Pure AOT Badge on updates.
+	// Counter must pass count as a reactive getter pointing directly to local bitmask state
+	// and push updates via _last.$u(Badge.$m?.["count"] || 0) without re-constructing Badge.
 	counterCode := res.Code[counterIdx:]
-	if !strings.Contains(counterCode, "get count() { return $g($,0); }") {
+	if !strings.Contains(counterCode, "get count() { return count; }") {
 		t.Fatalf("Counter should pass reactive getter into Badge:\n%s", counterCode)
 	}
-	if !strings.Contains(counterCode, "__nnNative") {
-		t.Fatalf("Counter should preserve Pure AOT Badge instance across signal updates:\n%s", counterCode)
+	if !strings.Contains(counterCode, "_last.$u(_pm)") {
+		t.Fatalf("Counter should push prop bitmask updates directly via _last.$u(_pm):\n%s", counterCode)
 	}
 }

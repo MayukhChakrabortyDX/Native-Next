@@ -119,6 +119,37 @@ export default function HomePage() {
             </div>
           ))}
         </div>
+
+        {/* React 19 All-20-Primitives Gauntlet highlight */}
+        <div className="mb-4 mt-10 flex flex-wrap items-baseline justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-medium text-white">React 19 All-20-Primitives Gauntlet (3-Way)</h3>
+            <p className="mt-0.5 text-xs text-[#666]">
+              All 19 React 19 hooks + <code className="font-mono text-[#888]">use()</code> · ~420 live components · 7/7 exact parity vs. Classic React 19 &amp; React Compiler
+            </p>
+          </div>
+          <Link
+            href="/benchmarks#react19-gauntlet"
+            className="text-xs text-[#6b8eff] transition-colors hover:text-white"
+          >
+            Full gauntlet breakdown &amp; replicate →
+          </Link>
+        </div>
+
+        <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-[#1c1c1c] bg-[#1c1c1c] sm:grid-cols-4">
+          {[
+            ["3.61×", "vs Classic React 19", "67.21 ms vs 242.79 ms"],
+            ["1.78×", "vs React Compiler", "67.21 ms vs 119.44 ms"],
+            ["2.05×", "Lower peak heap", "5.16 MB vs 10.58 MB RC"],
+            ["-64.4%", "Smaller gzip JS", "25.98 KB vs 73.03 KB RC"],
+          ].map(([stat, label, detail]) => (
+            <div key={label} className="bg-black p-4">
+              <div className="font-mono text-xl font-semibold tracking-tight text-white">{stat}</div>
+              <div className="mt-1 text-xs text-[#aaa]">{label}</div>
+              <div className="mt-0.5 font-mono text-[11px] text-[#666]">{detail}</div>
+            </div>
+          ))}
+        </div>
       </section>
 
       {/* Pipeline */}

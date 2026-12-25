@@ -193,14 +193,32 @@ func CompileFile(filename string, src string) Result {
 		}
 		usesFrame := false
 		propDecls := []string{}
+		propBits := map[string]int{}
+		if len(propsMap) > 0 {
+			pKeys := make([]string, 0, len(propsMap))
+			for k := range propsMap {
+				if k != "children" {
+					pKeys = append(pKeys, k)
+				}
+			}
+			sort.Strings(pKeys)
+			for i, k := range pKeys {
+				if i < 30 {
+					propBits[k] = 1 << i
+				}
+			}
+		}
 		lctx := &lowerContext{
 			helpers:      helpers,
 			signals:      map[string]string{},
 			memos:        map[string]bool{},
+			refs:         map[string]bool{},
 			staticArrays: compStatic,
 			propName:     propName,
 			propsMap:     propsMap,
 			propKeys:     propKeys,
+			propBits:     propBits,
+			nextPropBit:  len(propBits),
 			localVars:    collectLocalVarDecls(body),
 			nodeID:       &nodeCounter,
 			tmplID:       &tmplCounter,
@@ -208,25 +226,47 @@ func CompileFile(filename string, src string) Result {
 			diags:        &res.Diagnostics,
 			usesFrame:    &usesFrame,
 			propDecls:    &propDecls,
+			bit: &bitState{
+				slotByName: map[string]int{},
+				memoMasks:  map[string]int{},
+			},
 		}
 
 		loweredBody := lowerComponentBody(body, lctx, restProp)
 		hoistedTemplates = append(hoistedTemplates, lctx.templates...)
 		res.Signals += len(lctx.signals)
 
+		propMaskDecl := ""
+		if (len(lctx.propUpdates) > 0 || (lctx.isBitMode() && (lctx.bit.hasPropEffects() || lctx.bit.hasPropLayoutEffects() || lctx.bit.hasPropInsertionEffects() || lctx.bit.hasPropMemos()))) && len(lctx.propBits) > 0 {
+			var entries []string
+			pKeys := make([]string, 0, len(lctx.propBits))
+			for k := range lctx.propBits {
+				pKeys = append(pKeys, k)
+			}
+			sort.Strings(pKeys)
+			for _, k := range pKeys {
+				extKey := k
+				if ek, ok := lctx.propKeys[k]; ok && ek != "" {
+					extKey = ek
+				}
+				entries = append(entries, fmt.Sprintf("%s: %d", propKey(extKey), lctx.propBits[k]))
+			}
+			propMaskDecl = fmt.Sprintf("\n(%s as any).$m = { %s };", fn.Name, strings.Join(entries, ", "))
+		}
+
 		if fn.IsConstArrow {
 			asyncPrefix := ""
 			if fn.IsAsync {
 				asyncPrefix = "async "
 			}
-			out.WriteString(fmt.Sprintf("%sconst %s = %s(%s: Record<string, any> = {}, $h?: Element | null) => {%s};\n(%s as any).__nnNative = true;", prefix, fn.Name, asyncPrefix, propName, loweredBody, fn.Name))
+			out.WriteString(fmt.Sprintf("%sconst %s = %s(%s: Record<string, any> = {}, $h?: Element | null) => {%s};\n(%s as any).__nnNative = true;%s", prefix, fn.Name, asyncPrefix, propName, loweredBody, fn.Name, propMaskDecl))
 			if fn.StmtEnd > fn.BodyEnd && fn.StmtEnd <= len(code) {
 				cursor = fn.StmtEnd
 			} else {
 				cursor = fn.BodyEnd + 1
 			}
 		} else {
-			out.WriteString(fmt.Sprintf("%sfunction %s(%s: Record<string, any> = {}, $h?: Element | null) {%s}\n(%s as any).__nnNative = true;", prefix, fn.Name, propName, loweredBody, fn.Name))
+			out.WriteString(fmt.Sprintf("%sfunction %s(%s: Record<string, any> = {}, $h?: Element | null) {%s}\n(%s as any).__nnNative = true;%s", prefix, fn.Name, propName, loweredBody, fn.Name, propMaskDecl))
 			cursor = fn.BodyEnd + 1
 		}
 	}
@@ -339,43 +379,332 @@ func lowerComponentBody(body string, lctx *lowerContext, restProp string) string
 		skipDecls[restProp] = true
 	}
 
-	// Pass 1: register all state slots on the flat component frame `$` (numeric indices 0, 1, 2...).
+	// Pass 1: count state slots, memos & effects; enable zero-runtime 32-bit Bitmask Reduction
+	// when 1..30 state slots OR stateless component with useEffect/useMemo (0 frames, 0 $e/$d).
+	totalStateSlots := 0
+	totalEffects := 0
+	totalMemos := 0
+	for _, h := range hooks {
+		switch h.Hook {
+		case "useState", "useReducer", "useOptimistic", "useTransition":
+			if (len(h.Bindings) >= 1 && (h.Bindings[0] != "" || (len(h.Bindings) >= 2 && h.Bindings[1] != ""))) || len(h.ObjBindings) > 0 || h.ObjRest != "" {
+				totalStateSlots++
+			}
+		case "useDeferredValue":
+			if len(h.Args) >= 1 && len(h.Bindings) >= 1 && h.Bindings[0] != "" {
+				totalStateSlots++
+			}
+		case "useActionState":
+			if len(h.Bindings) >= 2 && h.Bindings[0] != "" {
+				totalStateSlots++
+				if len(h.Bindings) >= 3 && h.Bindings[2] != "" {
+					totalStateSlots++
+				}
+			}
+		case "useContext", "useSyncExternalStore":
+			if len(h.Args) >= 1 && ((len(h.Bindings) >= 1 && h.Bindings[0] != "") || len(h.ObjBindings) > 0 || h.ObjRest != "") {
+				totalStateSlots++
+			}
+		case "useFormStatus":
+			if (len(h.Bindings) >= 1 && h.Bindings[0] != "") || len(h.ObjBindings) > 0 || h.ObjRest != "" {
+				totalStateSlots++
+			}
+		case "useEffect", "useLayoutEffect", "useInsertionEffect", "useImperativeHandle":
+			if len(h.Args) >= 1 {
+				totalEffects++
+			}
+		case "useMemo":
+			if len(h.Args) >= 1 && ((len(h.Bindings) >= 1 && h.Bindings[0] != "") || len(h.ObjBindings) > 0 || h.ObjRest != "") {
+				totalMemos++
+			}
+		case "useCallback":
+			if len(h.Args) >= 1 && len(h.Bindings) >= 1 && h.Bindings[0] != "" && (!h.HasDeps || h.HasDynamicDeps || len(h.DepExprs) > 0) {
+				totalMemos++
+			}
+		}
+	}
+	if lctx.bit != nil && ((totalStateSlots >= 1 && totalStateSlots <= 30) || (totalStateSlots == 0 && (totalEffects >= 1 || totalMemos >= 1))) {
+		lctx.bit.enabled = true
+	}
+
 	slotIdx := 0
 	for _, h := range hooks {
 		switch h.Hook {
-		case "useState", "useReducer", "useOptimistic":
-			if len(h.Bindings) >= 2 && h.Bindings[0] != "" {
-				lctx.signals[h.Bindings[0]] = fmt.Sprintf("#%d", slotIdx)
-				lctx.markFrame()
-				slotIdx++
-				skipDecls[h.Bindings[0]] = true
-				if h.Bindings[1] != "" {
-					skipDecls[h.Bindings[1]] = true
+		case "useState", "useReducer", "useOptimistic", "useTransition":
+			if (len(h.Bindings) >= 1 && (h.Bindings[0] != "" || (len(h.Bindings) >= 2 && h.Bindings[1] != ""))) || len(h.ObjBindings) > 0 || h.ObjRest != "" {
+				if lctx.isBitMode() {
+					if h.Hook == "useReducer" && (len(h.ObjBindings) > 0 || h.ObjRest != "") {
+						redVar := fmt.Sprintf("_red$%d", len(lctx.bit.slots))
+						sl := lctx.bit.addSlot(redVar)
+						lctx.signals[redVar] = fmt.Sprintf("@%d", sl.idx)
+						skipDecls[redVar] = true
+						regRedField := func(local string) {
+							skipDecls[local] = true
+							if ownBit := lctx.bit.allocBit(); ownBit != 0 {
+								lctx.signals[local] = "@m"
+								lctx.bit.slotByName[local] = ownBit
+							} else {
+								lctx.memos[local] = true
+								lctx.bit.memoMasks[local] = sl.bit
+							}
+						}
+						for _, ob := range h.ObjBindings {
+							regRedField(ob.Local)
+						}
+						if h.ObjRest != "" {
+							regRedField(h.ObjRest)
+						}
+						if len(h.Bindings) >= 2 && h.Bindings[1] != "" {
+							skipDecls[h.Bindings[1]] = true
+						}
+					} else {
+						sl := lctx.bit.addSlot(h.Bindings[0])
+						if h.Bindings[0] != "" {
+							lctx.signals[h.Bindings[0]] = fmt.Sprintf("@%d", sl.idx)
+							skipDecls[h.Bindings[0]] = true
+						}
+						if len(h.Bindings) >= 2 && h.Bindings[1] != "" {
+							skipDecls[h.Bindings[1]] = true
+						}
+					}
+				} else if len(h.Bindings) >= 2 && h.Bindings[0] != "" {
+					lctx.signals[h.Bindings[0]] = fmt.Sprintf("#%d", slotIdx)
+					lctx.markFrame()
+					slotIdx++
+					skipDecls[h.Bindings[0]] = true
+					if h.Bindings[1] != "" {
+						skipDecls[h.Bindings[1]] = true
+					}
 				}
 			}
 		case "useActionState":
 			if len(h.Bindings) >= 2 && h.Bindings[0] != "" {
-				lctx.signals[h.Bindings[0]] = fmt.Sprintf("#%d", slotIdx)
-				lctx.markFrame()
-				slotIdx++
-				skipDecls[h.Bindings[0]] = true
-				if h.Bindings[1] != "" {
-					skipDecls[h.Bindings[1]] = true
-				}
-				if len(h.Bindings) >= 3 && h.Bindings[2] != "" {
-					lctx.signals[h.Bindings[2]] = fmt.Sprintf("#%d", slotIdx)
+				if lctx.isBitMode() {
+					sl := lctx.bit.addSlot(h.Bindings[0])
+					lctx.signals[h.Bindings[0]] = fmt.Sprintf("@%d", sl.idx)
+					skipDecls[h.Bindings[0]] = true
+					if h.Bindings[1] != "" {
+						skipDecls[h.Bindings[1]] = true
+					}
+					if len(h.Bindings) >= 3 && h.Bindings[2] != "" {
+						psl := lctx.bit.addSlot(h.Bindings[2])
+						lctx.signals[h.Bindings[2]] = fmt.Sprintf("@%d", psl.idx)
+						skipDecls[h.Bindings[2]] = true
+					}
+				} else {
+					lctx.signals[h.Bindings[0]] = fmt.Sprintf("#%d", slotIdx)
+					lctx.markFrame()
 					slotIdx++
-					skipDecls[h.Bindings[2]] = true
+					skipDecls[h.Bindings[0]] = true
+					if h.Bindings[1] != "" {
+						skipDecls[h.Bindings[1]] = true
+					}
+					if len(h.Bindings) >= 3 && h.Bindings[2] != "" {
+						lctx.signals[h.Bindings[2]] = fmt.Sprintf("#%d", slotIdx)
+						slotIdx++
+						skipDecls[h.Bindings[2]] = true
+					}
 				}
 			}
-		case "useEffect":
-			lctx.markFrame()
-		case "useMemo":
-			if len(h.Bindings) >= 1 && h.Bindings[0] != "" && h.ArrowBody != "" {
-				lctx.memos[h.Bindings[0]] = true
-				skipDecls[h.Bindings[0]] = true
+		case "useEffect", "useLayoutEffect", "useInsertionEffect", "useImperativeHandle":
+			if !lctx.isBitMode() {
+				lctx.markFrame()
 			}
-		case "useCallback", "useRef", "useId", "useContext":
+		case "useMemo":
+			if len(h.Args) >= 1 {
+				isDestr := len(h.ObjBindings) > 0 || h.ObjRest != "" || len(h.Bindings) > 1
+				if isDestr {
+					for _, b := range h.Bindings {
+						if b != "" {
+							skipDecls[b] = true
+						}
+					}
+					for _, ob := range h.ObjBindings {
+						skipDecls[ob.Local] = true
+					}
+					if h.ObjRest != "" {
+						skipDecls[h.ObjRest] = true
+					}
+					if lctx.isBitMode() {
+						if h.HasDeps && !h.HasDynamicDeps && len(h.DepExprs) == 0 {
+							continue
+						}
+						memVar := fmt.Sprintf("_mem$%d", len(lctx.bit.destrMemoNames))
+						lctx.bit.destrMemoNames = append(lctx.bit.destrMemoNames, memVar)
+						ownS := 0
+						if totalStateSlots > 0 {
+							ownS = lctx.bit.allocBit()
+						}
+						ownP := 0
+						if len(lctx.propBits) > 0 {
+							ownP = lctx.allocPropBit()
+						}
+						lctx.signals[memVar] = "@m"
+						if ownS != 0 {
+							lctx.bit.slotByName[memVar] = ownS
+						}
+						if ownP != 0 {
+							if lctx.propMemoMasks == nil {
+								lctx.propMemoMasks = map[string]int{}
+							}
+							lctx.propMemoMasks[memVar] = ownP
+						}
+						regField := func(local string) {
+							if local == "" {
+								return
+							}
+							fs := 0
+							if ownS != 0 {
+								fs = lctx.bit.allocBit()
+							}
+							fp := 0
+							if ownP != 0 {
+								fp = lctx.allocPropBit()
+							}
+							if fs != 0 || fp != 0 {
+								lctx.signals[local] = "@m"
+								if fs != 0 {
+									lctx.bit.slotByName[local] = fs
+								}
+								if fp != 0 {
+									if lctx.propMemoMasks == nil {
+										lctx.propMemoMasks = map[string]int{}
+									}
+									lctx.propMemoMasks[local] = fp
+								}
+							} else {
+								lctx.memos[local] = true
+								if ownS != 0 {
+									lctx.bit.memoMasks[local] = ownS
+								}
+								if ownP != 0 {
+									if lctx.propMemoMasks == nil {
+										lctx.propMemoMasks = map[string]int{}
+									}
+									lctx.propMemoMasks[local] = ownP
+								}
+							}
+						}
+						for _, b := range h.Bindings {
+							regField(b)
+						}
+						for _, ob := range h.ObjBindings {
+							regField(ob.Local)
+						}
+						if h.ObjRest != "" {
+							regField(h.ObjRest)
+						}
+					}
+					continue
+				}
+				if len(h.Bindings) >= 1 && h.Bindings[0] != "" {
+					name := h.Bindings[0]
+					skipDecls[name] = true
+					if lctx.isBitMode() {
+						// Constant `useMemo(fn, [])` compiles to a plain `const` (zero bits, zero getters).
+						if h.HasDeps && !h.HasDynamicDeps && len(h.DepExprs) == 0 {
+							continue
+						}
+						// Cached Phase 1.5 `useMemo` compiles to a bare `let` with its own bit in `_c`/`_m`.
+						ownS := 0
+						if totalStateSlots > 0 {
+							ownS = lctx.bit.allocBit()
+						}
+						ownP := 0
+						if len(lctx.propBits) > 0 {
+							ownP = lctx.allocPropBit()
+						}
+						if ownS != 0 || ownP != 0 {
+							lctx.signals[name] = "@m"
+							if ownS != 0 {
+								lctx.bit.slotByName[name] = ownS
+							}
+							if ownP != 0 {
+								if lctx.propMemoMasks == nil {
+									lctx.propMemoMasks = map[string]int{}
+								}
+								lctx.propMemoMasks[name] = ownP
+							}
+							continue
+						}
+					}
+					if h.ArrowBody != "" {
+						lctx.memos[name] = true
+					}
+				}
+			}
+		case "useDeferredValue":
+			if len(h.Args) >= 1 && len(h.Bindings) >= 1 && h.Bindings[0] != "" {
+				name := h.Bindings[0]
+				if lctx.isBitMode() {
+					sl := lctx.bit.addSlot(name)
+					lctx.signals[name] = fmt.Sprintf("@%d", sl.idx)
+					skipDecls[name] = true
+				} else {
+					lctx.signals[name] = fmt.Sprintf("#%d", slotIdx)
+					lctx.markFrame()
+					slotIdx++
+					skipDecls[name] = true
+				}
+			}
+		case "useContext", "useSyncExternalStore", "useFormStatus":
+			if h.Hook == "useFormStatus" || len(h.Args) >= 1 {
+				if lctx.isBitMode() {
+					if len(h.Bindings) >= 1 && h.Bindings[0] != "" {
+						name := h.Bindings[0]
+						sl := lctx.bit.addSlot(name)
+						lctx.signals[name] = fmt.Sprintf("@%d", sl.idx)
+						skipDecls[name] = true
+					} else if len(h.ObjBindings) > 0 || h.ObjRest != "" {
+						prefix := "_ctx$"
+						if h.Hook == "useSyncExternalStore" {
+							prefix = "_ses$"
+						}
+						boxVar := fmt.Sprintf("%s%d", prefix, len(lctx.bit.slots))
+						sl := lctx.bit.addSlot(boxVar)
+						lctx.signals[boxVar] = fmt.Sprintf("@%d", sl.idx)
+						skipDecls[boxVar] = true
+						regField := func(local string) {
+							skipDecls[local] = true
+							if ownBit := lctx.bit.allocBit(); ownBit != 0 {
+								lctx.signals[local] = "@m"
+								lctx.bit.slotByName[local] = ownBit
+							} else {
+								lctx.memos[local] = true
+								lctx.bit.memoMasks[local] = sl.bit
+							}
+						}
+						for _, ob := range h.ObjBindings {
+							regField(ob.Local)
+						}
+						if h.ObjRest != "" {
+							regField(h.ObjRest)
+						}
+					}
+				} else if len(h.Bindings) >= 1 && h.Bindings[0] != "" {
+					lctx.signals[h.Bindings[0]] = fmt.Sprintf("#%d", slotIdx)
+					lctx.markFrame()
+					slotIdx++
+					skipDecls[h.Bindings[0]] = true
+				}
+			}
+		case "useCallback":
+			if len(h.Bindings) >= 1 && h.Bindings[0] != "" {
+				name := h.Bindings[0]
+				skipDecls[name] = true
+				if lctx.isBitMode() && (!h.HasDeps || h.HasDynamicDeps || len(h.DepExprs) > 0) {
+					if bit := lctx.bit.allocBit(); bit != 0 {
+						lctx.bit.slotByName[name] = bit
+						lctx.signals[name] = fmt.Sprintf("@m%d", bit)
+					}
+					if len(lctx.propBits) > 0 {
+						if pbit := lctx.allocPropBit(); pbit != 0 {
+							lctx.propMemoMasks[name] = pbit
+						}
+					}
+				}
+			}
+		case "useEffectEvent", "useRef", "useId":
 			if len(h.Bindings) >= 1 && h.Bindings[0] != "" {
 				skipDecls[h.Bindings[0]] = true
 			}
@@ -387,21 +716,11 @@ func lowerComponentBody(body string, lctx *lowerContext, restProp string) string
 		lctx.staticArrays[k] = v
 	}
 
-	// Pass 2: build AST-span TextEdits for every top-level hook statement.
-	var edits []tsshim.TextEdit
-	for _, h := range hooks {
-		repl, ok := lowerHookCall(h, lctx)
-		if !ok {
-			continue
-		}
-		edits = append(edits, tsshim.TextEdit{Start: h.Start, End: h.End, Text: repl})
-	}
-	body = tsshim.ApplyEdits(body, edits)
-
-	// Pass 2.5: Auto-lower derived `const x = expr;` declarations that depend on any state
-	// signal, memo, or prop into zero-overhead reactive getters `const x = () => (expr);` so
-	// expressions like `const isComplete = code.length === 6;` or `const tokens = tokenize(code);`
-	// stay reactive in setup-once AOT components (Principle of Templates).
+	// Pass 1.5: Auto-lower derived `const x = expr;` declarations that depend on any state
+	// signal, memo, or prop into zero-overhead reactive getters `const x = () => (expr);` BEFORE
+	// Pass 2 lowers `useMemo`/`useCallback`/`useEffect`, so hooks referencing derived consts
+	// (e.g. `const pageRows = table.getRowModel().rows; const grouped = useMemo(() => fn(pageRows))`)
+	// rewrite `pageRows` -> `pageRows()` accurately.
 	if len(lctx.signals) > 0 || len(lctx.memos) > 0 || len(lctx.propsMap) > 0 {
 		depSignals := make(map[string]string, len(lctx.signals)+len(lctx.propsMap)+len(lctx.memos))
 		for k, v := range lctx.signals {
@@ -420,7 +739,8 @@ func lowerComponentBody(body string, lctx *lowerContext, restProp string) string
 			if skipDecls[dc.Name] || lctx.signals[dc.Name] != "" || lctx.memos[dc.Name] {
 				continue
 			}
-			if len(tsshim.CollectExprDeps(dc.Init, depSignals, lctx.memos)) == 0 {
+			deps := tsshim.CollectExprDeps(dc.Init, depSignals, lctx.memos)
+			if len(deps) == 0 {
 				continue
 			}
 			rewritten := lctx.rewriteExpr(dc.Init)
@@ -431,12 +751,44 @@ func lowerComponentBody(body string, lctx *lowerContext, restProp string) string
 			})
 			lctx.memos[dc.Name] = true
 			depSignals[dc.Name] = "memo"
+			if lctx.isBitMode() {
+				lctx.bit.memoMasks[dc.Name] = lctx.depsBitmask(deps)
+			}
+			if len(lctx.propBits) > 0 {
+				pm := 0
+				for _, d := range deps {
+					if pb, ok := lctx.propBits[d]; ok {
+						pm |= pb
+					}
+					if pmm, ok := lctx.propMemoMasks[d]; ok {
+						pm |= pmm
+					}
+				}
+				if pm > 0 {
+					if lctx.propMemoMasks == nil {
+						lctx.propMemoMasks = map[string]int{}
+					}
+					lctx.propMemoMasks[dc.Name] = pm
+				}
+			}
 			skipDecls[dc.Name] = true
 		}
 		if len(derivedEdits) > 0 {
 			body = tsshim.ApplyEdits(body, derivedEdits)
+			hooks = tsshim.FindTopLevelHooks(body)
 		}
 	}
+
+	// Pass 2: build AST-span TextEdits for every top-level hook statement.
+	var edits []tsshim.TextEdit
+	for _, h := range hooks {
+		repl, ok := lowerHookCall(h, lctx)
+		if !ok {
+			continue
+		}
+		edits = append(edits, tsshim.TextEdit{Start: h.Start, End: h.End, Text: repl})
+	}
+	body = tsshim.ApplyEdits(body, edits)
 
 	// Pass 3: lower top-level JSX return and rewrite body identifiers via real TSX AST.
 	out := lowerReturnJSX(body, lctx, skipDecls)
@@ -463,17 +815,60 @@ func lowerComponentBody(body string, lctx *lowerContext, restProp string) string
 func lowerHookCall(h tsshim.HookCall, lctx *lowerContext) (string, bool) {
 	switch h.Hook {
 	case "useState":
-		if len(h.Bindings) < 2 || h.Bindings[0] == "" || h.Bindings[1] == "" {
+		if len(h.Bindings) < 1 || (h.Bindings[0] == "" && (len(h.Bindings) < 2 || h.Bindings[1] == "")) {
 			return "", false
 		}
 		init := "undefined"
 		if len(h.Args) >= 1 && strings.TrimSpace(h.Args[0]) != "" {
-			init = lctx.rewriteExpr(strings.TrimSpace(h.Args[0]))
+			rawInit := strings.TrimSpace(h.Args[0])
+			init = lctx.rewriteExpr(rawInit)
 			if h.FirstArgIsFunc {
 				init = fmt.Sprintf("(%s)()", init)
+			} else if !isNonFunctionLiteral(rawInit) {
+				init = fmt.Sprintf("((_iv: any) => typeof _iv === 'function' ? _iv() : _iv)(%s)", init)
 			}
 		}
-		sig, setter := h.Bindings[0], h.Bindings[1]
+		sig := h.Bindings[0]
+		setter := ""
+		if len(h.Bindings) >= 2 {
+			setter = h.Bindings[1]
+		}
+		if lctx.isBitMode() {
+			lctx.use("$q")
+			if sig == "" {
+				// Elided state value `const [, setTick] = useState(0);`
+				sl := lctx.bit.slots[len(lctx.bit.slots)-1]
+				for _, cand := range lctx.bit.slots {
+					if cand.name == "" {
+						sl = cand
+						break
+					}
+				}
+				return fmt.Sprintf(
+					"let %s: any = %s; const %s: { (_n: (_p: any) => any): void; (_n: any): void } = (_x: any): void => { if (_d < 0) return; %s = typeof _x === 'function' ? _x(%s) : _x; if (!_d) $q(_fl); _d |= %d; };",
+					sl.nextVar, init, setter, sl.nextVar, sl.nextVar, sl.bit,
+				), true
+			}
+			bit := lctx.bit.slotByName[sig]
+			var sl bitSlot
+			for _, cand := range lctx.bit.slots {
+				if cand.bit == bit {
+					sl = cand
+					break
+				}
+			}
+			if setter == "" {
+				// Read-only `const [val] = useState(init);`
+				return fmt.Sprintf("let %s: any = %s, %s: any = %s;", sig, init, sl.nextVar, sig), true
+			}
+			return fmt.Sprintf(
+				"let %s: any = %s, %s: any = %s; const %s: { (_n: (_p: any) => any): void; (_n: any): void } = (_x: any): void => { if (_d < 0) return; %s = typeof _x === 'function' ? _x(_d & %d ? %s : %s) : _x; if (!_d) $q(_fl); _d |= %d; };",
+				sig, init, sl.nextVar, sig, setter, sl.nextVar, sl.bit, sl.nextVar, sig, sl.bit,
+			), true
+		}
+		if sig == "" || setter == "" {
+			return "", false
+		}
 		idx := strings.TrimPrefix(lctx.signals[sig], "#")
 		lctx.use("$f")
 		lctx.use("$g")
@@ -485,12 +880,121 @@ func lowerHookCall(h tsshim.HookCall, lctx *lowerContext) (string, bool) {
 		), true
 
 	case "useReducer":
-		if len(h.Bindings) < 2 || len(h.Args) < 2 || h.Bindings[0] == "" || h.Bindings[1] == "" {
+		if len(h.Args) < 2 {
 			return "", false
 		}
-		sig, dispatch := h.Bindings[0], h.Bindings[1]
-		idx := strings.TrimPrefix(lctx.signals[sig], "#")
+		isDestr := len(h.ObjBindings) > 0 || h.ObjRest != ""
+		sig := ""
+		dispatch := ""
+		if len(h.Bindings) >= 1 {
+			sig = h.Bindings[0]
+		}
+		if len(h.Bindings) >= 2 {
+			dispatch = h.Bindings[1]
+		}
+		if !isDestr && sig == "" && dispatch == "" {
+			return "", false
+		}
 		reducer, init := lctx.rewriteExpr(strings.TrimSpace(h.Args[0])), lctx.rewriteExpr(strings.TrimSpace(h.Args[1]))
+		if len(h.Args) >= 3 && strings.TrimSpace(h.Args[2]) != "" {
+			init = fmt.Sprintf("(%s)(%s)", lctx.rewriteExpr(strings.TrimSpace(h.Args[2])), init)
+		}
+		if lctx.isBitMode() {
+			lctx.use("$q")
+			if isDestr {
+				var sl bitSlot
+				for _, cand := range lctx.bit.slots {
+					if strings.HasPrefix(cand.name, "_red$") && !lctx.bit.usedReducerSlots[cand.name] {
+						sl = cand
+						if lctx.bit.usedReducerSlots == nil {
+							lctx.bit.usedReducerSlots = map[string]bool{}
+						}
+						lctx.bit.usedReducerSlots[cand.name] = true
+						break
+					}
+				}
+				var parts []string
+				dispPart := ""
+				if dispatch != "" {
+					dispPart = fmt.Sprintf(" const %s = (_a: any): void => { if (_d < 0) return; %s = (%s)(_d & %d ? %s : %s, _a); if (!_d) $q(_fl); _d |= %d; };",
+						dispatch, sl.nextVar, reducer, sl.bit, sl.nextVar, sl.name, sl.bit)
+				}
+				parts = append(parts, fmt.Sprintf("let %s: any = %s, %s: any = %s;%s", sl.name, init, sl.nextVar, sl.name, dispPart))
+				for _, ob := range h.ObjBindings {
+					access := fmt.Sprintf("%s.%s", sl.name, ob.Key)
+					if ob.Default != "" {
+						access = fmt.Sprintf("(%s ?? (%s))", access, lctx.rewriteExpr(ob.Default))
+					}
+					if ownBit := lctx.bit.slotByName[ob.Local]; ownBit != 0 && !lctx.memos[ob.Local] {
+						initExpr := "(" + access + ")"
+						lctx.bit.memos = append(lctx.bit.memos, bitMemo{
+							name:     ob.Local,
+							initExpr: initExpr,
+							depState: sl.bit,
+							ownState: ownBit,
+						})
+						parts = append(parts, fmt.Sprintf("let %s: any = %s;", ob.Local, initExpr))
+					} else {
+						parts = append(parts, fmt.Sprintf("const %s = () => (%s);", ob.Local, access))
+					}
+				}
+				if h.ObjRest != "" {
+					var omit []string
+					for i, ob := range h.ObjBindings {
+						omit = append(omit, fmt.Sprintf("%s: _o%d", propKey(ob.Key), i))
+					}
+					restExpr := fmt.Sprintf("(() => { const { %s, ..._r } = %s || {}; return _r; })()", strings.Join(omit, ", "), sl.name)
+					if len(omit) == 0 {
+						restExpr = fmt.Sprintf("({ ...(%s) })", sl.name)
+					}
+					if ownBit := lctx.bit.slotByName[h.ObjRest]; ownBit != 0 && !lctx.memos[h.ObjRest] {
+						lctx.bit.memos = append(lctx.bit.memos, bitMemo{
+							name:     h.ObjRest,
+							initExpr: restExpr,
+							depState: sl.bit,
+							ownState: ownBit,
+						})
+						parts = append(parts, fmt.Sprintf("let %s: any = %s;", h.ObjRest, restExpr))
+					} else {
+						parts = append(parts, fmt.Sprintf("const %s = () => %s;", h.ObjRest, restExpr))
+					}
+				}
+				return strings.Join(parts, " "), true
+			}
+			if sig == "" {
+				// Elided state: `const [, dispatch] = useReducer(reducer, init)`
+				var sl bitSlot
+				for _, cand := range lctx.bit.slots {
+					if cand.name == "" {
+						sl = cand
+						break
+					}
+				}
+				return fmt.Sprintf(
+					"let %s: any = %s; const %s = (_a: any): void => { if (_d < 0) return; %s = (%s)(%s, _a); };",
+					sl.nextVar, init, dispatch, sl.nextVar, reducer, sl.nextVar,
+				), true
+			}
+			bit := lctx.bit.slotByName[sig]
+			var sl bitSlot
+			for _, cand := range lctx.bit.slots {
+				if cand.bit == bit {
+					sl = cand
+					break
+				}
+			}
+			if dispatch == "" {
+				return fmt.Sprintf("let %s: any = %s, %s: any = %s;", sig, init, sl.nextVar, sig), true
+			}
+			return fmt.Sprintf(
+				"let %s: any = %s, %s: any = %s; const %s = (_a: any): void => { if (_d < 0) return; %s = (%s)(_d & %d ? %s : %s, _a); if (!_d) $q(_fl); _d |= %d; };",
+				sig, init, sl.nextVar, sig, dispatch, sl.nextVar, reducer, sl.bit, sl.nextVar, sig, sl.bit,
+			), true
+		}
+		if sig == "" || dispatch == "" {
+			return "", false
+		}
+		idx := strings.TrimPrefix(lctx.signals[sig], "#")
 		lctx.use("$f")
 		lctx.use("$g")
 		lctx.use("$s")
@@ -500,33 +1004,475 @@ func lowerHookCall(h tsshim.HookCall, lctx *lowerContext) (string, bool) {
 			idx, init, dispatch, idx, reducer, idx,
 		), true
 
+	case "useSyncExternalStore":
+		if len(h.Args) < 2 {
+			return "", false
+		}
+		rawSub := strings.TrimSpace(h.Args[0])
+		rawSnap := strings.TrimSpace(h.Args[1])
+		subExpr := lctx.rewriteExpr(rawSub)
+		snapExpr := lctx.rewriteExpr(rawSnap)
+		if lctx.isBitMode() {
+			lctx.use("$ses")
+			lctx.use("$q")
+			depState := lctx.depsBitmask(lctx.collectDeps(rawSub)) | lctx.depsBitmask(lctx.collectDeps(rawSnap))
+			depProp := lctx.propMaskForExpr(rawSub) | lctx.propMaskForExpr(rawSnap)
+			isDynamic := depState != 0 || depProp != 0
+
+			emitSesInit := func(sl bitSlot, targetName string) string {
+				sVar := lctx.nextVar("se")
+				uVar := sVar + "_u"
+				gVar := sVar + "_g"
+				subVar := sVar + "_s"
+				cbVar := sVar + "_cb"
+				lctx.bit.disposes = append(lctx.bit.disposes, fmt.Sprintf("if (%s) %s();", uVar, uVar))
+				if isDynamic {
+					reVar := sVar + "_re"
+					ownP := 0
+					if depProp != 0 {
+						ownP = lctx.allocPropBit()
+						if ownP != 0 {
+							if lctx.propMemoMasks == nil {
+								lctx.propMemoMasks = map[string]int{}
+							}
+							lctx.propMemoMasks[targetName] = ownP
+						}
+					}
+					lctx.bit.memos = append(lctx.bit.memos, bitMemo{
+						name:     targetName,
+						initExpr: reVar + "()",
+						depState: depState,
+						depProp:  depProp,
+						ownState: sl.bit,
+						ownProp:  ownP,
+					})
+					return fmt.Sprintf(
+						"let %s: any = %s, %s: any = %s, %s: any = null; const %s = (): void => { if (_d < 0) return; const _nv = %s(); if ((_d & %d) || !Object.is(%s, _nv)) { %s = _nv; if (!_d) $q(_fl); _d |= %d; } }; const [%s, %s_0] = $ses(%s, %s, %s); %s = %s_0; let %s: any = %s, %s: any = %s; const %s = (): any => { const _ns = %s; %s = %s; if (!Object.is(%s, _ns)) { if (%s) %s(); %s = _ns; const _nu = typeof _ns === 'function' ? _ns(%s) : null; %s = typeof _nu === 'function' ? _nu : null; } const _nv = %s(); %s = _nv; return _nv; };",
+						subVar, subExpr, gVar, snapExpr, uVar, cbVar, gVar, sl.bit, targetName, sl.nextVar, sl.bit,
+						sVar, uVar, subVar, gVar, cbVar, uVar, uVar,
+						targetName, sVar, sl.nextVar, targetName,
+						reVar, subExpr, gVar, snapExpr, subVar, uVar, uVar, subVar, cbVar, uVar, gVar, sl.nextVar,
+					)
+				}
+				return fmt.Sprintf(
+					"const %s: any = %s; const [%s, %s] = $ses(%s, %s, (): void => { if (_d < 0) return; const _nv = %s(); if ((_d & %d) || !Object.is(%s, _nv)) { %s = _nv; if (!_d) $q(_fl); _d |= %d; } }); let %s: any = %s, %s: any = %s;",
+					gVar, snapExpr, sVar, uVar, subExpr, gVar, gVar, sl.bit, targetName, sl.nextVar, sl.bit, targetName, sVar, sl.nextVar, targetName,
+				)
+			}
+
+			if len(h.Bindings) >= 1 && h.Bindings[0] != "" {
+				sig := h.Bindings[0]
+				bit := lctx.bit.slotByName[sig]
+				var sl bitSlot
+				for _, cand := range lctx.bit.slots {
+					if cand.bit == bit {
+						sl = cand
+						break
+					}
+				}
+				return emitSesInit(sl, sig), true
+			}
+			if len(h.ObjBindings) > 0 || h.ObjRest != "" {
+				var sl bitSlot
+				for _, cand := range lctx.bit.slots {
+					if strings.HasPrefix(cand.name, "_ses$") && !lctx.bit.usedSesSlots[cand.name] {
+						sl = cand
+						if lctx.bit.usedSesSlots == nil {
+							lctx.bit.usedSesSlots = map[string]bool{}
+						}
+						lctx.bit.usedSesSlots[cand.name] = true
+						break
+					}
+				}
+				var parts []string
+				parts = append(parts, emitSesInit(sl, sl.name))
+				for _, ob := range h.ObjBindings {
+					access := fmt.Sprintf("%s.%s", sl.name, ob.Key)
+					if ob.Default != "" {
+						access = fmt.Sprintf("(%s ?? (%s))", access, lctx.rewriteExpr(ob.Default))
+					}
+					if ownBit := lctx.bit.slotByName[ob.Local]; ownBit != 0 && !lctx.memos[ob.Local] {
+						initExpr := "(" + access + ")"
+						lctx.bit.memos = append(lctx.bit.memos, bitMemo{
+							name:     ob.Local,
+							initExpr: initExpr,
+							depState: sl.bit,
+							ownState: ownBit,
+						})
+						parts = append(parts, fmt.Sprintf("let %s: any = %s;", ob.Local, initExpr))
+					} else {
+						parts = append(parts, fmt.Sprintf("const %s = () => (%s);", ob.Local, access))
+					}
+				}
+				if h.ObjRest != "" {
+					var omit []string
+					for i, ob := range h.ObjBindings {
+						omit = append(omit, fmt.Sprintf("%s: _o%d", propKey(ob.Key), i))
+					}
+					restExpr := fmt.Sprintf("(() => { const { %s, ..._r } = %s || {}; return _r; })()", strings.Join(omit, ", "), sl.name)
+					if len(omit) == 0 {
+						restExpr = fmt.Sprintf("({ ...(%s) })", sl.name)
+					}
+					if ownBit := lctx.bit.slotByName[h.ObjRest]; ownBit != 0 && !lctx.memos[h.ObjRest] {
+						lctx.bit.memos = append(lctx.bit.memos, bitMemo{
+							name:     h.ObjRest,
+							initExpr: restExpr,
+							depState: sl.bit,
+							ownState: ownBit,
+						})
+						parts = append(parts, fmt.Sprintf("let %s: any = %s;", h.ObjRest, restExpr))
+					} else {
+						parts = append(parts, fmt.Sprintf("const %s = () => %s;", h.ObjRest, restExpr))
+					}
+				}
+				return strings.Join(parts, " "), true
+			}
+			return "", false
+		}
+		if len(h.Bindings) < 1 || h.Bindings[0] == "" {
+			return "", false
+		}
+		sig := h.Bindings[0]
+		idx := strings.TrimPrefix(lctx.signals[sig], "#")
+		lctx.use("$ses")
+		lctx.use("$f")
+		lctx.use("$s")
+		lctx.use("$d")
+		sVar := lctx.nextVar("se")
+		uVar := sVar + "_u"
+		gVar := sVar + "_g"
+		return fmt.Sprintf(
+			"const %s: any = %s; const [%s, %s] = $ses(%s, %s, () => $s($, %s, %s())); $.v[%s] = %s; if (%s) $.c.push(%s);",
+			gVar, snapExpr, sVar, uVar, subExpr, gVar, idx, gVar, idx, sVar, uVar, uVar,
+		), true
+
 	case "useId":
 		if len(h.Bindings) < 1 || h.Bindings[0] == "" {
 			return "", false
 		}
-		lctx.idCounter++
-		return fmt.Sprintf("const %s = \":nn%d:\";", h.Bindings[0], lctx.idCounter), true
+		lctx.use("$id")
+		return fmt.Sprintf("const %s: string = $id();", h.Bindings[0]), true
 
-	case "useContext":
+	case "useDebugValue":
+		return "", true
+
+	case "useContext", "useFormStatus":
+		if h.Hook == "useContext" && len(h.Args) < 1 {
+			return "", false
+		}
+		rawCtxArg := ""
+		ctxExpr := "$formCtx"
+		if h.Hook == "useFormStatus" {
+			lctx.use("$formCtx")
+		} else {
+			rawCtxArg = strings.TrimSpace(h.Args[0])
+			ctxExpr = lctx.rewriteExpr(rawCtxArg)
+		}
+		if lctx.isBitMode() {
+			lctx.use("$cx")
+			lctx.use("$q")
+			ctxDepState := lctx.depsBitmask(lctx.collectDeps(rawCtxArg))
+			ctxDepProp := lctx.propMaskForExpr(rawCtxArg)
+			isDynamicCtx := ctxDepState != 0 || ctxDepProp != 0
+
+			emitCtxInit := func(sl bitSlot, targetName string) string {
+				cVar := lctx.nextVar("cx")
+				uVar := cVar + "_u"
+				if isDynamicCtx {
+					lctx.use("snapCtx")
+					lctx.use("runCtx")
+					cbVar := cVar + "_cb"
+					reVar := cVar + "_re"
+					csVar := cVar + "_cs"
+					ownP := 0
+					if ctxDepProp != 0 {
+						ownP = lctx.allocPropBit()
+						if ownP != 0 {
+							if lctx.propMemoMasks == nil {
+								lctx.propMemoMasks = map[string]int{}
+							}
+							lctx.propMemoMasks[targetName] = ownP
+						}
+					}
+					lctx.bit.disposes = append(lctx.bit.disposes, fmt.Sprintf("if (%s) %s();", uVar, uVar))
+					lctx.bit.memos = append(lctx.bit.memos, bitMemo{
+						name:     targetName,
+						initExpr: reVar + "()",
+						depState: ctxDepState,
+						depProp:  ctxDepProp,
+						ownState: sl.bit,
+						ownProp:  ownP,
+					})
+					return fmt.Sprintf(
+						"const %s = snapCtx(); let %s: any = null; const %s = (_x: any): void => { if (_d < 0) return; %s = _x; if (!_d) $q(_fl); _d |= %d; }; const %s = (): any => { if (%s) %s(); return runCtx(%s, () => { const [_v, _u] = $cx(%s, %s); %s = _u; return _v; }); }; let %s: any = %s(), %s: any = %s;",
+						csVar, uVar, cbVar, sl.nextVar, sl.bit, reVar, uVar, uVar, csVar, ctxExpr, cbVar, uVar, targetName, reVar, sl.nextVar, targetName,
+					)
+				}
+				lctx.bit.disposes = append(lctx.bit.disposes, fmt.Sprintf("if (%s) %s();", uVar, uVar))
+				return fmt.Sprintf(
+					"const [%s, %s] = $cx(%s, (_x: any): void => { if (_d < 0) return; %s = _x; if (!_d) $q(_fl); _d |= %d; }); let %s: any = %s, %s: any = %s;",
+					cVar, uVar, ctxExpr, sl.nextVar, sl.bit, targetName, cVar, sl.nextVar, targetName,
+				)
+			}
+
+			if len(h.Bindings) >= 1 && h.Bindings[0] != "" {
+				sig := h.Bindings[0]
+				bit := lctx.bit.slotByName[sig]
+				var sl bitSlot
+				for _, cand := range lctx.bit.slots {
+					if cand.bit == bit {
+						sl = cand
+						break
+					}
+				}
+				return emitCtxInit(sl, sig), true
+			}
+			if len(h.ObjBindings) > 0 || h.ObjRest != "" {
+				var sl bitSlot
+				for _, cand := range lctx.bit.slots {
+					if strings.HasPrefix(cand.name, "_ctx$") && !lctx.bit.usedCtxSlots[cand.name] {
+						sl = cand
+						if lctx.bit.usedCtxSlots == nil {
+							lctx.bit.usedCtxSlots = map[string]bool{}
+						}
+						lctx.bit.usedCtxSlots[cand.name] = true
+						break
+					}
+				}
+				var parts []string
+				parts = append(parts, emitCtxInit(sl, sl.name))
+				for _, ob := range h.ObjBindings {
+					access := fmt.Sprintf("%s.%s", sl.name, ob.Key)
+					if ob.Default != "" {
+						access = fmt.Sprintf("(%s ?? (%s))", access, lctx.rewriteExpr(ob.Default))
+					}
+					if ownBit := lctx.bit.slotByName[ob.Local]; ownBit != 0 && !lctx.memos[ob.Local] {
+						initExpr := "(" + access + ")"
+						lctx.bit.memos = append(lctx.bit.memos, bitMemo{
+							name:     ob.Local,
+							initExpr: initExpr,
+							depState: sl.bit,
+							ownState: ownBit,
+						})
+						parts = append(parts, fmt.Sprintf("let %s: any = %s;", ob.Local, initExpr))
+					} else {
+						parts = append(parts, fmt.Sprintf("const %s = () => (%s);", ob.Local, access))
+					}
+				}
+				if h.ObjRest != "" {
+					var omit []string
+					for i, ob := range h.ObjBindings {
+						omit = append(omit, fmt.Sprintf("%s: _o%d", propKey(ob.Key), i))
+					}
+					restExpr := fmt.Sprintf("(() => { const { %s, ..._r } = %s || {}; return _r; })()", strings.Join(omit, ", "), sl.name)
+					if len(omit) == 0 {
+						restExpr = fmt.Sprintf("({ ...(%s) })", sl.name)
+					}
+					if ownBit := lctx.bit.slotByName[h.ObjRest]; ownBit != 0 && !lctx.memos[h.ObjRest] {
+						lctx.bit.memos = append(lctx.bit.memos, bitMemo{
+							name:     h.ObjRest,
+							initExpr: restExpr,
+							depState: sl.bit,
+							ownState: ownBit,
+						})
+						parts = append(parts, fmt.Sprintf("let %s: any = %s;", h.ObjRest, restExpr))
+					} else {
+						parts = append(parts, fmt.Sprintf("const %s = () => %s;", h.ObjRest, restExpr))
+					}
+				}
+				return strings.Join(parts, " "), true
+			}
+			return "", false
+		}
+		if len(h.Bindings) < 1 || h.Bindings[0] == "" {
+			return "", false
+		}
+		idx := strings.TrimPrefix(lctx.signals[h.Bindings[0]], "#")
+		lctx.use("$cx")
+		lctx.use("$f")
+		lctx.use("$s")
+		lctx.use("$d")
+		cVar := lctx.nextVar("cx")
+		return fmt.Sprintf(
+			"const [%s, %s_u] = $cx(%s, (_x: any): void => $s($, %s, _x)); $.v[%s] = %s; if (%s_u) $.c.push(%s_u);",
+			cVar, cVar, ctxExpr, idx, idx, cVar, cVar, cVar,
+		), true
+
+	case "useTransition":
+		if len(h.Bindings) < 1 {
+			return "", false
+		}
+		pendVar := h.Bindings[0]
+		startVar := ""
+		if len(h.Bindings) >= 2 {
+			startVar = h.Bindings[1]
+		}
+		if pendVar == "" && startVar == "" {
+			return "", false
+		}
+		if lctx.isBitMode() {
+			lctx.use("$trEnter")
+			lctx.use("$trExit")
+			if pendVar == "" {
+				return fmt.Sprintf(
+					"const %s = (_fn: any): void => { if (_d < 0 || typeof _fn !== 'function') return; $trEnter(); try { const _r = _fn(); if (_r && typeof _r.then === 'function') { _r.then($trExit, $trExit); return; } } catch (_e) { $trExit(); throw _e; } $trExit(); };",
+					startVar,
+				), true
+			}
+			lctx.use("$q")
+			bit := lctx.bit.slotByName[pendVar]
+			var sl bitSlot
+			for _, cand := range lctx.bit.slots {
+				if cand.bit == bit {
+					sl = cand
+					break
+				}
+			}
+			if startVar == "" {
+				return fmt.Sprintf("let %s: any = false, %s: any = false;", pendVar, sl.nextVar), true
+			}
+			cntVar := lctx.nextVar("tr")
+			return fmt.Sprintf(
+				"let %s: any = false, %s: any = false, %s: number = 0; const %s = (_fn: any): void => { if (_d < 0 || typeof _fn !== 'function') return; $trEnter(); try { const _r = _fn(); if (_r && typeof _r.then === 'function') { if (++%s === 1) { %s = true; if (!_d) $q(_fl); _d |= %d; } const _dn = (): void => { if (--%s === 0 && _d >= 0) { %s = false; if (!_d) $q(_fl); _d |= %d; } $trExit(); }; _r.then(_dn, _dn); return; } } catch (_e) { $trExit(); throw _e; } $trExit(); };",
+				pendVar, sl.nextVar, cntVar, startVar, cntVar, sl.nextVar, sl.bit, cntVar, sl.nextVar, sl.bit,
+			), true
+		}
+		if pendVar == "" || startVar == "" {
+			return "", false
+		}
+		idx := strings.TrimPrefix(lctx.signals[pendVar], "#")
+		lctx.use("$f")
+		lctx.use("$s")
+		lctx.use("$d")
+		lctx.use("$trEnter")
+		lctx.use("$trExit")
+		cntVar := lctx.nextVar("tr")
+		return fmt.Sprintf(
+			"$.v[%s] = false; let %s: number = 0; const %s = (_fn: any): void => { if (typeof _fn !== 'function') return; $trEnter(); try { const _r = _fn(); if (_r && typeof _r.then === 'function') { if (++%s === 1) $s($, %s, true); const _dn = (): void => { if (--%s === 0) $s($, %s, false); $trExit(); }; _r.then(_dn, _dn); return; } } catch (_e) { $trExit(); throw _e; } $trExit(); };",
+			idx, cntVar, startVar, cntVar, idx, cntVar, idx,
+		), true
+
+	case "useDeferredValue":
 		if len(h.Bindings) < 1 || len(h.Args) < 1 || h.Bindings[0] == "" {
 			return "", false
 		}
-		return fmt.Sprintf("const %s = (%s)._value;", h.Bindings[0], strings.TrimSpace(h.Args[0])), true
+		sig := h.Bindings[0]
+		rawVal := strings.TrimSpace(h.Args[0])
+		valExpr := lctx.rewriteExpr(rawVal)
+		hasInit := len(h.Args) >= 2 && strings.TrimSpace(h.Args[1]) != ""
+		initExpr := valExpr
+		if hasInit {
+			initExpr = lctx.rewriteExpr(strings.TrimSpace(h.Args[1]))
+		}
+		if lctx.isBitMode() {
+			depState := lctx.depsBitmask(lctx.collectDeps(rawVal))
+			depProp := lctx.propMaskForExpr(rawVal)
+			bit := lctx.bit.slotByName[sig]
+			var sl bitSlot
+			for _, cand := range lctx.bit.slots {
+				if cand.bit == bit {
+					sl = cand
+					break
+				}
+			}
+			if depState == 0 && depProp == 0 && !hasInit {
+				return fmt.Sprintf("let %s: any = %s, %s: any = %s;", sig, valExpr, sl.nextVar, sig), true
+			}
+			lctx.use("$defer")
+			lctx.use("$q")
+			dvVar := lctx.nextVar("dv")
+			tVar := dvVar + "_t"
+			vVar := dvVar + "_v"
+			scVar := dvVar + "_s"
+			lctx.bit.disposes = append(lctx.bit.disposes, fmt.Sprintf("if (%s) { clearTimeout(%s); %s = 0; }", tVar, tVar, tVar))
+			if depState != 0 || depProp != 0 {
+				lctx.bit.memos = append(lctx.bit.memos, bitMemo{
+					name:     vVar,
+					initExpr: scVar + "()",
+					depState: depState,
+					depProp:  depProp,
+					ownState: 0,
+					ownProp:  0,
+				})
+			}
+			mountKick := ""
+			if hasInit {
+				mountKick = fmt.Sprintf(" if (!Object.is(%s, %s)) %s();", sig, vVar, scVar)
+			}
+			return fmt.Sprintf(
+				"let %s: any = %s, %s: any = %s, %s: any = %s, %s: any = 0; const %s = (): any => { const _nv = %s; %s = _nv; %s = $defer(() => { %s = 0; if (_d < 0) return; if ((_d & %d) || !Object.is(%s, %s)) { %s = %s; if (!_d) $q(_fl); _d |= %d; } }, %s); return _nv; };%s",
+				sig, initExpr, sl.nextVar, sig, vVar, valExpr, tVar, scVar, valExpr, vVar, tVar, tVar, sl.bit, sig, vVar, sl.nextVar, vVar, sl.bit, tVar, mountKick,
+			), true
+		}
+		idx := strings.TrimPrefix(lctx.signals[sig], "#")
+		lctx.use("$f")
+		lctx.use("$s")
+		lctx.use("$d")
+		return fmt.Sprintf("$.v[%s] = %s;", idx, initExpr), true
 
 	case "useOptimistic":
 		if len(h.Bindings) < 2 || len(h.Args) < 1 || h.Bindings[0] == "" || h.Bindings[1] == "" {
 			return "", false
 		}
 		sig, setter := h.Bindings[0], h.Bindings[1]
+		rawBase := strings.TrimSpace(h.Args[0])
+		base := lctx.rewriteExpr(rawBase)
+		if lctx.isBitMode() {
+			lctx.use("$q")
+			lctx.use("$onTrEnd")
+			bit := lctx.bit.slotByName[sig]
+			var sl bitSlot
+			for _, cand := range lctx.bit.slots {
+				if cand.bit == bit {
+					sl = cand
+					break
+				}
+			}
+			baseState := lctx.depsBitmask(lctx.collectDeps(rawBase))
+			baseProp := lctx.propMaskForExpr(rawBase)
+			if baseState != 0 || baseProp != 0 {
+				ownP := 0
+				if baseProp != 0 {
+					ownP = lctx.allocPropBit()
+					if ownP != 0 {
+						if lctx.propMemoMasks == nil {
+							lctx.propMemoMasks = map[string]int{}
+						}
+						lctx.propMemoMasks[sig] = ownP
+					}
+				}
+				lctx.bit.memos = append(lctx.bit.memos, bitMemo{
+					name:     sig,
+					initExpr: fmt.Sprintf("((_ov: any) => (%s = _ov))(%s)", sl.nextVar, base),
+					depState: baseState,
+					depProp:  baseProp,
+					ownState: sl.bit,
+					ownProp:  ownP,
+				})
+			}
+			rvVar := lctx.nextVar("rv")
+			rvDecl := fmt.Sprintf("const %s = (): void => { if (_d < 0) return; %s = (%s); if (!_d) $q(_fl); _d |= %d; };", rvVar, sl.nextVar, base, sl.bit)
+			if len(h.Args) >= 2 && strings.TrimSpace(h.Args[1]) != "" {
+				updFn := lctx.rewriteExpr(strings.TrimSpace(h.Args[1]))
+				return fmt.Sprintf(
+					"let %s: any = %s, %s: any = %s; %s const %s = (_a: any): void => { if (_d < 0) return; %s = (%s)(_d & %d ? %s : %s, _a); if (!_d) $q(_fl); _d |= %d; $onTrEnd(%s); };",
+					sig, base, sl.nextVar, sig, rvDecl, setter, sl.nextVar, updFn, sl.bit, sl.nextVar, sig, sl.bit, rvVar,
+				), true
+			}
+			return fmt.Sprintf(
+				"let %s: any = %s, %s: any = %s; %s const %s = (_x: any): void => { if (_d < 0) return; %s = _x; if (!_d) $q(_fl); _d |= %d; $onTrEnd(%s); };",
+				sig, base, sl.nextVar, sig, rvDecl, setter, sl.nextVar, sl.bit, rvVar,
+			), true
+		}
 		idx := strings.TrimPrefix(lctx.signals[sig], "#")
-		base := lctx.rewriteExpr(strings.TrimSpace(h.Args[0]))
 		lctx.use("$f")
 		lctx.use("$g")
 		lctx.use("$s")
 		lctx.use("$d")
+		lctx.use("$onTrEnd")
 		return fmt.Sprintf(
-			"$.v[%s] = %s; const %s = (_n: any): void => $s($, %s, _n);",
-			idx, base, setter, idx,
+			"$.v[%s] = %s; const %s = (_n: any): void => { $s($, %s, _n); $onTrEnd(() => $s($, %s, %s)); };",
+			idx, base, setter, idx, idx, base,
 		), true
 
 	case "useActionState":
@@ -534,32 +1480,71 @@ func lowerHookCall(h tsshim.HookCall, lctx *lowerContext) (string, bool) {
 			return "", false
 		}
 		sig, formAction := h.Bindings[0], h.Bindings[1]
-		idx := strings.TrimPrefix(lctx.signals[sig], "#")
 		pendingVar := ""
 		if len(h.Bindings) >= 3 {
 			pendingVar = h.Bindings[2]
 		}
-		actionFn, init := strings.TrimSpace(h.Args[0]), strings.TrimSpace(h.Args[1])
+		actionFn := lctx.rewriteExpr(strings.TrimSpace(h.Args[0]))
+		init := lctx.rewriteExpr(strings.TrimSpace(h.Args[1]))
+		if lctx.isBitMode() {
+			lctx.use("$q")
+			lctx.use("$trEnter")
+			lctx.use("$trExit")
+			bit := lctx.bit.slotByName[sig]
+			var sl bitSlot
+			for _, cand := range lctx.bit.slots {
+				if cand.bit == bit {
+					sl = cand
+					break
+				}
+			}
+			qVar := lctx.nextVar("aq")
+			bVar := lctx.nextVar("ab")
+			pendDecl, pendStart, pendEnd := "", "", ""
+			if pendingVar != "" {
+				pBit := lctx.bit.slotByName[pendingVar]
+				var psl bitSlot
+				for _, cand := range lctx.bit.slots {
+					if cand.bit == pBit {
+						psl = cand
+						break
+					}
+				}
+				pendDecl = fmt.Sprintf("let %s: boolean = false, %s: boolean = false; ", pendingVar, psl.nextVar)
+				pendStart = fmt.Sprintf("%s = true; if (!_d) $q(_fl); _d |= %d; ", psl.nextVar, psl.bit)
+				pendEnd = fmt.Sprintf("if (_d >= 0) { %s = false; if (!_d) $q(_fl); _d |= %d; } ", psl.nextVar, psl.bit)
+			}
+			return fmt.Sprintf(
+				"let %s: any = %s, %s: any = %s; %sconst %s: Array<[any, () => void]> = []; let %s: boolean = false; const %s = (_arg: any): Promise<void> => new Promise<void>((_done) => { if (_d < 0) { _done(); return; } %s.push([_arg, _done]); if (%s) return; %s = true; %s$trEnter(); (async () => { try { while (%s.length > 0 && _d >= 0) { const [_p, _cb] = %s.shift()!; const _cur = (_d & %d) ? %s : %s; try { const _res = await (%s)(_cur, _p); if (_d >= 0) { %s = _res; if (!_d) $q(_fl); _d |= %d; } } finally { _cb(); } } } finally { %s = false; %s$trExit(); } })(); });",
+				sig, init, sl.nextVar, sig, pendDecl, qVar, bVar, formAction, qVar, bVar, bVar, pendStart, qVar, qVar, sl.bit, sl.nextVar, sig, actionFn, sl.nextVar, sl.bit, bVar, pendEnd,
+			), true
+		}
+		idx := strings.TrimPrefix(lctx.signals[sig], "#")
 		lctx.use("$f")
 		lctx.use("$g")
 		lctx.use("$s")
 		lctx.use("$d")
-		pendInit, pendStart, pendEnd := "", "", "catch (_e) { throw _e; }"
+		lctx.use("$trEnter")
+		lctx.use("$trExit")
+		pendInit, pendStart, pendEnd := "", "", ""
 		if pendingVar != "" {
 			pIdx := strings.TrimPrefix(lctx.signals[pendingVar], "#")
 			pendInit = fmt.Sprintf("$.v[%s] = false; ", pIdx)
 			pendStart = fmt.Sprintf("$s($, %s, true); ", pIdx)
-			pendEnd = fmt.Sprintf("finally { $s($, %s, false); }", pIdx)
+			pendEnd = fmt.Sprintf("$s($, %s, false); ", pIdx)
 		}
+		qVar := lctx.nextVar("aq")
+		bVar := lctx.nextVar("ab")
 		return fmt.Sprintf(
-			"$.v[%s] = %s; %sconst %s = async (_arg: any): Promise<void> => { %stry { $s($, %s, await (%s)($g($, %s), _arg)); } %s };",
-			idx, init, pendInit, formAction, pendStart, idx, actionFn, idx, pendEnd,
+			"$.v[%s] = %s; %sconst %s: any[] = []; let %s: boolean = false; const %s = (_arg: any): void => { %s.push(_arg); if (%s) return; %s = true; %s$trEnter(); (async () => { try { while (%s.length > 0 && !$._disposed) { const _p = %s.shift(); $s($, %s, await (%s)($g($, %s), _p)); } } finally { %s = false; %s$trExit(); } })(); };",
+			idx, init, pendInit, qVar, bVar, formAction, qVar, bVar, bVar, pendStart, qVar, qVar, idx, actionFn, idx, bVar, pendEnd,
 		), true
 
 	case "useRef":
 		if len(h.Bindings) < 1 || h.Bindings[0] == "" {
 			return "", false
 		}
+		lctx.refs[h.Bindings[0]] = true
 		init := "undefined"
 		if len(h.Args) >= 1 && strings.TrimSpace(h.Args[0]) != "" {
 			init = lctx.rewriteExpr(strings.TrimSpace(h.Args[0]))
@@ -567,43 +1552,650 @@ func lowerHookCall(h tsshim.HookCall, lctx *lowerContext) (string, bool) {
 		return fmt.Sprintf("const %s: { current: any } = { current: %s };", h.Bindings[0], init), true
 
 	case "useMemo":
-		if len(h.Bindings) < 1 || h.Bindings[0] == "" || h.ArrowBody == "" {
+		if len(h.Args) < 1 {
 			return "", false
 		}
-		if h.IsBlock {
-			eff := tsshim.RewriteBodyIdentifiers(h.ArrowBody, lctx.signals, lctx.memos, lctx.propsMap, lctx.propName, nil, lctx.propKeys)
-			return fmt.Sprintf("const %s = () => {\n%s\n};", h.Bindings[0], eff), true
+		isDestr := len(h.ObjBindings) > 0 || h.ObjRest != "" || len(h.Bindings) > 1
+		if !isDestr && (len(h.Bindings) < 1 || h.Bindings[0] == "") {
+			return "", false
 		}
-		expr := lctx.rewriteExpr(strings.TrimSpace(h.ArrowBody))
-		return fmt.Sprintf("const %s = () => (%s);", h.Bindings[0], expr), true
+		var initExpr string
+		if h.IsBlock {
+			eff := tsshim.RewriteBodyIdentifiers(h.ArrowBody, lctx.rewriteSignalsForAST(), lctx.memos, lctx.propsMap, lctx.propName, nil, lctx.propKeys)
+			initExpr = fmt.Sprintf("(() => {\n%s\n})()", eff)
+		} else if h.ArrowBody != "" {
+			initExpr = fmt.Sprintf("(%s)", lctx.rewriteExpr(strings.TrimSpace(h.ArrowBody)))
+		} else {
+			initExpr = fmt.Sprintf("(%s)()", lctx.rewriteExpr(strings.TrimSpace(h.Args[0])))
+		}
 
-	case "useCallback":
+		computeMemoDeps := func() (depState, depProp int, dynVar, dynExpr, dynDecl string) {
+			if !h.HasDeps || h.HasDynamicDeps {
+				if len(lctx.bit.slots) > 0 {
+					depState = -1
+				}
+				if len(lctx.propBits) > 0 {
+					depProp = -1
+				}
+				if h.HasDynamicDeps {
+					lctx.use("$depsChanged")
+					dynVar = lctx.nextVar("dd")
+					dynExpr = lctx.rewriteExpr(strings.TrimSpace(h.DepText))
+					dynDecl = fmt.Sprintf("let %s: any = (%s); ", dynVar, dynExpr)
+				}
+				return
+			}
+			for _, rawDep := range h.DepExprs {
+				de := strings.TrimSpace(rawDep)
+				if de == "" {
+					continue
+				}
+				if b, isState := lctx.bit.slotByName[de]; isState && b != 0 {
+					depState |= b
+					if pm := lctx.propMemoMasks[de]; pm != 0 {
+						depProp |= pm
+					}
+					continue
+				}
+				if mm, isMemo := lctx.bit.memoMasks[de]; isMemo && mm > 0 && lctx.propMemoMasks[de] == 0 {
+					depState |= mm
+					continue
+				}
+				if pb, isProp := lctx.propBits[de]; isProp && pb != 0 {
+					depProp |= pb
+					continue
+				}
+				if pm, isPropMemo := lctx.propMemoMasks[de]; isPropMemo && pm > 0 && lctx.bit.memoMasks[de] == 0 {
+					depProp |= pm
+					continue
+				}
+				sBit, pBit := lctx.ensureExprMemo(de)
+				depState |= sBit
+				depProp |= pBit
+			}
+			return
+		}
+
+		if isDestr && lctx.isBitMode() {
+			if h.HasDeps && !h.HasDynamicDeps && len(h.DepExprs) == 0 {
+				if len(h.ObjBindings) > 0 || h.ObjRest != "" {
+					var flds []string
+					for _, ob := range h.ObjBindings {
+						f := ob.Key
+						if ob.Local != ob.Key {
+							f = ob.Key + ": " + ob.Local
+						}
+						if ob.Default != "" {
+							f += " = " + lctx.rewriteExpr(ob.Default)
+						}
+						flds = append(flds, f)
+					}
+					if h.ObjRest != "" {
+						flds = append(flds, "..."+h.ObjRest)
+					}
+					return fmt.Sprintf("const { %s }: any = %s;", strings.Join(flds, ", "), initExpr), true
+				}
+				return fmt.Sprintf("const [%s]: any = %s;", strings.Join(h.Bindings, ", "), initExpr), true
+			}
+			memVar := ""
+			for _, cand := range lctx.bit.destrMemoNames {
+				if !lctx.bit.usedMemoVars[cand] {
+					memVar = cand
+					if lctx.bit.usedMemoVars == nil {
+						lctx.bit.usedMemoVars = map[string]bool{}
+					}
+					lctx.bit.usedMemoVars[cand] = true
+					break
+				}
+			}
+			depState, depProp, dynVar, dynExpr, dynDecl := computeMemoDeps()
+			ownS := lctx.bit.slotByName[memVar]
+			ownP := lctx.propMemoMasks[memVar]
+			if depState == 0 {
+				ownS = 0
+			}
+			if depProp == 0 {
+				ownP = 0
+			}
+			if depState != 0 || depProp != 0 {
+				lctx.bit.memos = append(lctx.bit.memos, bitMemo{
+					name:        memVar,
+					initExpr:    initExpr,
+					depState:    depState,
+					depProp:     depProp,
+					ownState:    ownS,
+					ownProp:     ownP,
+					dynDepsVar:  dynVar,
+					dynDepsExpr: dynExpr,
+				})
+			}
+			var parts []string
+			parts = append(parts, fmt.Sprintf("%slet %s: any = %s;", dynDecl, memVar, initExpr))
+			emitField := func(local, access string) {
+				if local == "" {
+					return
+				}
+				fs := lctx.bit.slotByName[local]
+				fp := lctx.propMemoMasks[local]
+				if ownS == 0 {
+					fs = 0
+				}
+				if ownP == 0 {
+					fp = 0
+				}
+				if (fs != 0 || fp != 0) && !lctx.memos[local] {
+					lctx.bit.memos = append(lctx.bit.memos, bitMemo{
+						name:     local,
+						initExpr: "(" + access + ")",
+						depState: ownS,
+						depProp:  ownP,
+						ownState: fs,
+						ownProp:  fp,
+					})
+					parts = append(parts, fmt.Sprintf("let %s: any = (%s);", local, access))
+				} else {
+					parts = append(parts, fmt.Sprintf("const %s = () => (%s);", local, access))
+				}
+			}
+			for i, b := range h.Bindings {
+				emitField(b, fmt.Sprintf("%s[%d]", memVar, i))
+			}
+			for _, ob := range h.ObjBindings {
+				acc := fmt.Sprintf("%s.%s", memVar, ob.Key)
+				if ob.Default != "" {
+					acc = fmt.Sprintf("(%s ?? (%s))", acc, lctx.rewriteExpr(ob.Default))
+				}
+				emitField(ob.Local, acc)
+			}
+			if h.ObjRest != "" {
+				var omit []string
+				for i, ob := range h.ObjBindings {
+					omit = append(omit, fmt.Sprintf("%s: _o%d", propKey(ob.Key), i))
+				}
+				restExpr := fmt.Sprintf("(() => { const { %s, ..._r } = %s || {}; return _r; })()", strings.Join(omit, ", "), memVar)
+				if len(omit) == 0 {
+					restExpr = fmt.Sprintf("({ ...(%s) })", memVar)
+				}
+				emitField(h.ObjRest, restExpr)
+			}
+			return strings.Join(parts, " "), true
+		}
+
+		name := h.Bindings[0]
+		if lctx.isBitMode() && !lctx.memos[name] {
+			// Constant `useMemo(fn, [])` -> plain `const` computed once on mount.
+			if h.HasDeps && !h.HasDynamicDeps && len(h.DepExprs) == 0 {
+				return fmt.Sprintf("const %s: any = %s;", name, initExpr), true
+			}
+			depState, depProp, dynVar, dynExpr, dynDecl := computeMemoDeps()
+			ownS := lctx.bit.slotByName[name]
+			ownP := lctx.propMemoMasks[name]
+			if depState == 0 {
+				ownS = 0
+				delete(lctx.bit.slotByName, name)
+			}
+			if depProp == 0 {
+				ownP = 0
+				delete(lctx.propMemoMasks, name)
+			}
+			if depState != 0 || depProp != 0 {
+				lctx.bit.memos = append(lctx.bit.memos, bitMemo{
+					name:        name,
+					initExpr:    initExpr,
+					depState:    depState,
+					depProp:     depProp,
+					ownState:    ownS,
+					ownProp:     ownP,
+					dynDepsVar:  dynVar,
+					dynDepsExpr: dynExpr,
+				})
+				return fmt.Sprintf("%slet %s: any = %s;", dynDecl, name, initExpr), true
+			}
+			return fmt.Sprintf("const %s: any = %s;", name, initExpr), true
+		}
+
+		// Legacy non-bitmask or >30-bit fallback getter
+		if h.IsBlock {
+			eff := tsshim.RewriteBodyIdentifiers(h.ArrowBody, lctx.rewriteSignalsForAST(), lctx.memos, lctx.propsMap, lctx.propName, nil, lctx.propKeys)
+			return fmt.Sprintf("const %s = () => {\n%s\n};", name, eff), true
+		}
+		if h.ArrowBody != "" {
+			expr := lctx.rewriteExpr(strings.TrimSpace(h.ArrowBody))
+			if lctx.isBitMode() {
+				deps := lctx.collectDeps(h.ArrowBody)
+				lctx.bit.memoMasks[name] = lctx.depsBitmask(deps)
+			}
+			return fmt.Sprintf("const %s = () => (%s);", name, expr), true
+		}
+		return fmt.Sprintf("const %s = () => (%s)();", name, lctx.rewriteExpr(strings.TrimSpace(h.Args[0]))), true
+
+	case "useEffectEvent":
 		if len(h.Bindings) < 1 || len(h.Args) < 1 || h.Bindings[0] == "" {
 			return "", false
 		}
 		return fmt.Sprintf("const %s = %s;", h.Bindings[0], lctx.rewriteExpr(strings.TrimSpace(h.Args[0]))), true
 
-	case "useEffect":
-		if len(h.Args) < 1 || !h.IsBlock {
+	case "useCallback":
+		if len(h.Bindings) < 1 || len(h.Args) < 1 || h.Bindings[0] == "" {
 			return "", false
 		}
-		effBody := tsshim.RewriteBodyIdentifiers(h.ArrowBody, lctx.signals, lctx.memos, lctx.propsMap, lctx.propName, nil, lctx.propKeys)
-		deps := lctx.collectDeps(h.ArrowBody)
-		subDeps := deps
-		if h.HasDeps {
-			declared := make(map[string]bool, len(h.DepNames))
-			subDeps = nil
-			for _, name := range h.DepNames {
-				declared[name] = true
-				if _, isSig := lctx.signals[name]; isSig {
-					subDeps = append(subDeps, name)
+		name := h.Bindings[0]
+		rawFn := strings.TrimSpace(h.Args[0])
+		cbExpr := lctx.rewriteExpr(rawFn)
+		// Snapshot any mutable state/prop/memo values captured by an arrow/function literal
+		// so both `useCallback(fn, [])` and `useCallback(fn, [partial])` match React 19's
+		// render-time closure snapshot semantics exactly.
+		if h.FirstArgIsFunc {
+			fnDeps := lctx.collectDeps(rawFn)
+			var snapNames []string
+			seenSnap := map[string]bool{}
+			for _, d := range fnDeps {
+				if isValidIdent(d) && d != lctx.propName && !seenSnap[d] {
+					seenSnap[d] = true
+					snapNames = append(snapNames, d)
 				}
 			}
-			if lctx.diags != nil {
-				for _, d := range deps {
-					if !declared[d] {
-						*lctx.diags = append(*lctx.diags, diagWarn("NN-W001", lctx.file, 0, "useEffect references signal %q not listed in dependency array", d))
+			if len(lctx.propsMap) > 0 {
+				propSym := make(map[string]string, len(lctx.propsMap))
+				for pn := range lctx.propsMap {
+					if isValidIdent(pn) && pn != "children" {
+						propSym[pn] = "prop"
 					}
+				}
+				for _, pn := range tsshim.CollectExprDeps(rawFn, propSym, nil) {
+					if !seenSnap[pn] {
+						seenSnap[pn] = true
+						snapNames = append(snapNames, pn)
+					}
+				}
+			}
+			sort.Strings(snapNames)
+			if len(snapNames) > 0 {
+				var params, args []string
+				for _, sn := range snapNames {
+					params = append(params, sn+": any")
+					args = append(args, lctx.rewriteExpr(sn))
+				}
+				cbExpr = fmt.Sprintf("((%s) => (%s))(%s)", strings.Join(params, ", "), rawFn, strings.Join(args, ", "))
+			}
+		}
+		if !lctx.isBitMode() || (h.HasDeps && !h.HasDynamicDeps && len(h.DepExprs) == 0) {
+			return fmt.Sprintf("const %s: any = %s;", name, cbExpr), true
+		}
+		depState := 0
+		depProp := 0
+		dynVar := ""
+		dynExpr := ""
+		dynDecl := ""
+		if !h.HasDeps {
+			depState = -1
+			depProp = -1
+		} else if h.HasDynamicDeps {
+			depState = -1
+			depProp = -1
+			lctx.use("$depsChanged")
+			dynVar = lctx.nextVar("cd")
+			dynExpr = lctx.rewriteExpr(h.DepText)
+			dynDecl = fmt.Sprintf("let %s: any = (%s); ", dynVar, dynExpr)
+		} else {
+			for _, rawDep := range h.DepExprs {
+				de := strings.TrimSpace(rawDep)
+				if de == "" {
+					continue
+				}
+				if b, isState := lctx.bit.slotByName[de]; isState && b != 0 {
+					depState |= b
+					if pm := lctx.propMemoMasks[de]; pm != 0 {
+						depProp |= pm
+					}
+					continue
+				}
+				if mm, isMemo := lctx.bit.memoMasks[de]; isMemo && mm > 0 && lctx.propMemoMasks[de] == 0 {
+					depState |= mm
+					continue
+				}
+				if pb, isProp := lctx.propBits[de]; isProp && pb != 0 {
+					depProp |= pb
+					continue
+				}
+				if pm, isPropMemo := lctx.propMemoMasks[de]; isPropMemo && pm > 0 && lctx.bit.memoMasks[de] == 0 {
+					depProp |= pm
+					continue
+				}
+				sBit, pBit := lctx.ensureExprMemo(de)
+				depState |= sBit
+				depProp |= pBit
+			}
+		}
+		ownS := lctx.bit.slotByName[name]
+		ownP := lctx.propMemoMasks[name]
+		if depState == 0 {
+			ownS = 0
+			delete(lctx.bit.slotByName, name)
+		}
+		if depProp == 0 {
+			ownP = 0
+			delete(lctx.propMemoMasks, name)
+		}
+		if depState != 0 || depProp != 0 {
+			lctx.bit.memos = append(lctx.bit.memos, bitMemo{
+				name:        name,
+				initExpr:    cbExpr,
+				depState:    depState,
+				depProp:     depProp,
+				ownState:    ownS,
+				ownProp:     ownP,
+				dynDepsVar:  dynVar,
+				dynDepsExpr: dynExpr,
+			})
+			return fmt.Sprintf("%slet %s: any = %s;", dynDecl, name, cbExpr), true
+		}
+		return fmt.Sprintf("const %s: any = %s;", name, cbExpr), true
+
+	case "useImperativeHandle":
+		if len(h.Args) < 2 {
+			return "", false
+		}
+		lctx.use("$ref")
+		rawRef := strings.TrimSpace(h.Args[0])
+		refExpr := lctx.rewriteExpr(rawRef)
+		var createExpr string
+		if h.IsBlock {
+			eff := tsshim.RewriteBodyIdentifiers(h.ArrowBody, lctx.rewriteSignalsForAST(), lctx.memos, lctx.propsMap, lctx.propName, nil, lctx.propKeys)
+			createExpr = fmt.Sprintf("(() => {\n%s\n})()", eff)
+		} else if h.ArrowBody != "" {
+			createExpr = fmt.Sprintf("(%s)", lctx.rewriteExpr(strings.TrimSpace(h.ArrowBody)))
+		} else {
+			createExpr = fmt.Sprintf("(%s)()", lctx.rewriteExpr(strings.TrimSpace(h.Args[1])))
+		}
+		if lctx.isBitMode() {
+			ihHolder := lctx.nextVar("ih")
+			ihVal := lctx.nextVar("ihv")
+			ihSet := lctx.nextVar("ihs")
+			stateMask := 0
+			propMask := 0
+			dynDepsVar := ""
+			dynDepsExpr := ""
+			if !h.HasDeps {
+				stateMask = -1
+				propMask = -1
+			} else if h.HasDynamicDeps {
+				stateMask = -1
+				propMask = -1
+				lctx.use("$depsChanged")
+				dynDepsVar = lctx.nextVar("ihd")
+				dynDepsExpr = lctx.rewriteExpr(h.DepText)
+			} else {
+				for _, rawDep := range h.DepExprs {
+					de := strings.TrimSpace(rawDep)
+					if de == "" {
+						continue
+					}
+					if b, isState := lctx.bit.slotByName[de]; isState && b != 0 {
+						stateMask |= b
+						if pm := lctx.propMemoMasks[de]; pm != 0 {
+							propMask |= pm
+						}
+						continue
+					}
+					if mm, isMemo := lctx.bit.memoMasks[de]; isMemo && mm > 0 && lctx.propMemoMasks[de] == 0 {
+						stateMask |= mm
+						continue
+					}
+					if pb, isProp := lctx.propBits[de]; isProp && pb != 0 {
+						propMask |= pb
+						continue
+					}
+					if pm, isPropMemo := lctx.propMemoMasks[de]; isPropMemo && pm > 0 && lctx.bit.memoMasks[de] == 0 {
+						propMask |= pm
+						continue
+					}
+					sBit, pBit := lctx.ensureExprMemo(de)
+					stateMask |= sBit
+					propMask |= pBit
+				}
+			}
+			refStateMask := lctx.depsBitmask(lctx.collectDeps(rawRef))
+			refPropMask := lctx.propMaskForExpr(rawRef)
+			var declBuf strings.Builder
+			if dynDepsVar != "" {
+				fmt.Fprintf(&declBuf, "let %s: any = (%s); ", dynDepsVar, dynDepsExpr)
+			}
+			fmt.Fprintf(&declBuf, "const %s: any = {}; let %s: any; const %s = (): void => { %s = %s; $ref(%s, %s, %s); };",
+				ihHolder, ihVal, ihSet, ihVal, createExpr, ihHolder, refExpr, ihVal)
+			lctx.bit.refDisposes = append(lctx.bit.refDisposes, fmt.Sprintf("$ref(%s, null);", ihHolder))
+			lctx.bit.mountLayoutEffects = append(lctx.bit.mountLayoutEffects, bitMountEffect{
+				decl: declBuf.String(),
+				call: ihSet + "();",
+			})
+			if stateMask != 0 {
+				if stateMask < 0 && dynDepsVar == "" {
+					lctx.bit.domUpdates = append(lctx.bit.domUpdates, bitUpdate{mask: -1, fn: ihSet})
+				} else if dynDepsVar != "" {
+					ihChk := lctx.nextVar("ihc")
+					lctx.bit.mountInsertionEffects = append(lctx.bit.mountInsertionEffects, bitMountEffect{
+						decl: fmt.Sprintf("const %s = (): void => { const _dn = (%s); if ($depsChanged(%s, _dn)) { %s = _dn; %s(); } };", ihChk, dynDepsExpr, dynDepsVar, dynDepsVar, ihSet),
+						call: "",
+					})
+					lctx.bit.domUpdates = append(lctx.bit.domUpdates, bitUpdate{mask: -1, fn: ihChk})
+				} else {
+					lctx.bit.domUpdates = append(lctx.bit.domUpdates, bitUpdate{mask: stateMask, fn: ihSet})
+				}
+			}
+			if propMask != 0 {
+				if propMask < 0 && dynDepsVar == "" {
+					lctx.propUpdates = append(lctx.propUpdates, bitUpdate{mask: -1, fn: ihSet})
+				} else if dynDepsVar != "" {
+					ihChk := lctx.nextVar("ihcp")
+					lctx.bit.mountInsertionEffects = append(lctx.bit.mountInsertionEffects, bitMountEffect{
+						decl: fmt.Sprintf("const %s = (): void => { const _dn = (%s); if ($depsChanged(%s, _dn)) { %s = _dn; %s(); } };", ihChk, dynDepsExpr, dynDepsVar, dynDepsVar, ihSet),
+						call: "",
+					})
+					lctx.propUpdates = append(lctx.propUpdates, bitUpdate{mask: -1, fn: ihChk})
+				} else {
+					lctx.propUpdates = append(lctx.propUpdates, bitUpdate{mask: propMask, fn: ihSet})
+				}
+			}
+			// If `ref` itself changes without deps changing, re-attach the cached handle to the new ref.
+			if (refStateMask != 0 && (stateMask >= 0 && (refStateMask & ^stateMask) != 0)) || (refPropMask != 0 && (propMask >= 0 && (refPropMask & ^propMask) != 0)) {
+				ihRe := lctx.nextVar("ihr")
+				lctx.bit.mountInsertionEffects = append(lctx.bit.mountInsertionEffects, bitMountEffect{
+					decl: fmt.Sprintf("const %s = (): void => { $ref(%s, %s, %s); };", ihRe, ihHolder, refExpr, ihVal),
+					call: "",
+				})
+				if refStateMask != 0 && stateMask >= 0 && (refStateMask & ^stateMask) != 0 {
+					lctx.bit.domUpdates = append(lctx.bit.domUpdates, bitUpdate{mask: refStateMask & ^stateMask, fn: ihRe})
+				}
+				if refPropMask != 0 && propMask >= 0 && (refPropMask & ^propMask) != 0 {
+					lctx.propUpdates = append(lctx.propUpdates, bitUpdate{mask: refPropMask & ^propMask, fn: ihRe})
+				}
+			}
+			return "", true
+		}
+		return fmt.Sprintf("{ const _ih: any = {}; $ref(_ih, %s, %s); }", refExpr, createExpr), true
+
+	case "useEffect", "useLayoutEffect", "useInsertionEffect":
+		isInsertion := h.Hook == "useInsertionEffect"
+		isLayout := h.Hook == "useLayoutEffect"
+		if len(h.Args) < 1 {
+			return "", false
+		}
+		var effBody string
+		var snapshotDecls []string
+		hasReturn := h.HasReturn
+		if h.IsBlock {
+			rawBody := h.ArrowBody
+			if lctx.isBitMode() && hasReturn {
+				mutableVars := make(map[string]bool, len(lctx.bit.slotByName)+len(lctx.propsMap))
+				for k := range lctx.bit.slotByName {
+					mutableVars[k] = true
+				}
+				for k := range lctx.propsMap {
+					if k != "children" {
+						mutableVars[k] = true
+					}
+				}
+				var captured []string
+				rawBody, captured = tsshim.SnapshotEffectCleanup(rawBody, mutableVars)
+				for _, name := range captured {
+					snapshotDecls = append(snapshotDecls, fmt.Sprintf("const _s_%s = (%s);", name, lctx.rewriteExpr(name)))
+				}
+			}
+			effBody = tsshim.RewriteBodyIdentifiers(rawBody, lctx.rewriteSignalsForAST(), lctx.memos, lctx.propsMap, lctx.propName, nil, lctx.propKeys)
+		} else if h.ArrowBody != "" {
+			effBody = fmt.Sprintf("return (%s);", lctx.rewriteExpr(h.ArrowBody))
+			hasReturn = true
+		} else {
+			effBody = fmt.Sprintf("return (%s)();", lctx.rewriteExpr(strings.TrimSpace(h.Args[0])))
+			hasReturn = true
+		}
+
+		bodyDeps := lctx.collectDeps(h.ArrowBody)
+		if h.HasDeps && lctx.diags != nil {
+			declared := make(map[string]bool, len(h.DepNames))
+			for _, name := range h.DepNames {
+				declared[name] = true
+			}
+			for _, d := range bodyDeps {
+				if !declared[d] && !strings.HasPrefix(d, "_ctx$") {
+					*lctx.diags = append(*lctx.diags, diagWarn("NN-W001", lctx.file, 0, "useEffect references signal %q not listed in dependency array", d))
+				}
+			}
+		}
+
+		if lctx.isBitMode() {
+			efVar := lctx.nextVar("ef")
+			clVar := ""
+			if hasReturn {
+				clVar = efVar + "_c"
+			}
+			stateMask := 0
+			propMask := 0
+			dynDepsVar := ""
+			dynDepsExpr := ""
+			if !h.HasDeps || h.HasDynamicDeps {
+				stateMask = -1
+				propMask = -1
+				if h.HasDynamicDeps {
+					lctx.use("$depsChanged")
+					dynDepsVar = lctx.nextVar("dd")
+					dynDepsExpr = lctx.rewriteExpr(strings.TrimSpace(h.DepText))
+				}
+			} else {
+				for _, rawDep := range h.DepExprs {
+					de := strings.TrimSpace(rawDep)
+					if de == "" {
+						continue
+					}
+					if b, isState := lctx.bit.slotByName[de]; isState && b != 0 {
+						stateMask |= b
+						if pm := lctx.propMemoMasks[de]; pm != 0 {
+							propMask |= pm
+						}
+						continue
+					}
+					if mm, isMemo := lctx.bit.memoMasks[de]; isMemo && mm > 0 && lctx.propMemoMasks[de] == 0 {
+						stateMask |= mm
+						continue
+					}
+					if pb, isProp := lctx.propBits[de]; isProp && pb != 0 {
+						propMask |= pb
+						continue
+					}
+					if pm, isPropMemo := lctx.propMemoMasks[de]; isPropMemo && pm > 0 && lctx.bit.memoMasks[de] == 0 {
+						propMask |= pm
+						continue
+					}
+					// Expression or mixed dependency (e.g. `profile.id`, `count > 0`):
+					// unify onto Phase 1.5 cached `bitMemo` so DOM, child push & effects share one bit!
+					sBit, pBit := lctx.ensureExprMemo(de)
+					stateMask |= sBit
+					propMask |= pBit
+				}
+			}
+			if !isInsertion && !isLayout && (propMask != 0 || stateMask != 0) {
+				lctx.use("$qp")
+			}
+
+			var declBuf strings.Builder
+			if dynDepsVar != "" {
+				fmt.Fprintf(&declBuf, "let %s: any = (%s); ", dynDepsVar, dynDepsExpr)
+			}
+			snapPrefix := ""
+			if len(snapshotDecls) > 0 {
+				snapPrefix = strings.Join(snapshotDecls, " ") + " "
+			}
+			mountCall := efVar + "();"
+			if hasReturn {
+				fmt.Fprintf(&declBuf, "let %s: any; const %s = (): any => { %s\n%s\n};",
+					clVar, efVar, snapPrefix, effBody)
+				mountCall = fmt.Sprintf("%s = %s();", clVar, efVar)
+				dispStmt := fmt.Sprintf("if (typeof %s === 'function') { try { %s(); } catch {} %s = null; }", clVar, clVar, clVar)
+				if isLayout {
+					lctx.bit.layoutDisposes = append(lctx.bit.layoutDisposes, dispStmt)
+				} else {
+					lctx.bit.disposes = append(lctx.bit.disposes, dispStmt)
+				}
+			} else {
+				fmt.Fprintf(&declBuf, "const %s = (): void => {\n%s\n};", efVar, effBody)
+			}
+			if isInsertion {
+				lctx.bit.mountInsertionEffects = append(lctx.bit.mountInsertionEffects, bitMountEffect{
+					decl: declBuf.String(),
+					call: mountCall,
+				})
+				if stateMask != 0 || propMask != 0 {
+					lctx.bit.insertionEffects = append(lctx.bit.insertionEffects, bitEffect{
+						stateMask:   stateMask,
+						propMask:    propMask,
+						fn:          efVar,
+						clVar:       clVar,
+						dynDepsVar:  dynDepsVar,
+						dynDepsExpr: dynDepsExpr,
+					})
+				}
+			} else if isLayout {
+				lctx.bit.mountLayoutEffects = append(lctx.bit.mountLayoutEffects, bitMountEffect{
+					decl: declBuf.String(),
+					call: mountCall,
+				})
+				if stateMask != 0 || propMask != 0 {
+					lctx.bit.layoutEffects = append(lctx.bit.layoutEffects, bitEffect{
+						stateMask:   stateMask,
+						propMask:    propMask,
+						fn:          efVar,
+						clVar:       clVar,
+						dynDepsVar:  dynDepsVar,
+						dynDepsExpr: dynDepsExpr,
+					})
+				}
+			} else {
+				lctx.bit.mountEffects = append(lctx.bit.mountEffects, bitMountEffect{
+					decl: declBuf.String(),
+					call: mountCall,
+				})
+				if stateMask != 0 || propMask != 0 {
+					lctx.bit.effects = append(lctx.bit.effects, bitEffect{
+						stateMask:   stateMask,
+						propMask:    propMask,
+						fn:          efVar,
+						clVar:       clVar,
+						dynDepsVar:  dynDepsVar,
+						dynDepsExpr: dynDepsExpr,
+					})
+				}
+			}
+			return "", true
+		}
+
+		subDeps := bodyDeps
+		if h.HasDeps {
+			subDeps = nil
+			for _, name := range h.DepNames {
+				if _, isSig := lctx.signals[name]; isSig {
+					subDeps = append(subDeps, name)
+				} else if lctx.memos[name] {
+					subDeps = append(subDeps, name)
 				}
 			}
 		}
@@ -630,25 +2222,54 @@ func lowerHookCall(h tsshim.HookCall, lctx *lowerContext) (string, bool) {
 
 func lowerReturnJSX(body string, lctx *lowerContext, skipDecls map[string]bool) string {
 	frameDecl := ""
+	rwSigs := lctx.rewriteSignalsForAST()
 	kwStart, _, _, exprText, ok := tsshim.FindBodyReturn(body)
 	if !ok {
-		if lctx.usesFrame != nil && *lctx.usesFrame {
+		if lctx.isBitMode() {
+			frameDecl = "let _d: number = 0; let _fl: () => void = () => {};\n"
+		} else if lctx.usesFrame != nil && *lctx.usesFrame {
 			lctx.use("$f")
 			frameDecl = "const $: any = $f();\n"
 		}
-		return frameDecl + tsshim.RewriteBodyIdentifiers(body, lctx.signals, lctx.memos, lctx.propsMap, lctx.propName, skipDecls, lctx.propKeys)
+		return frameDecl + tsshim.RewriteBodyIdentifiers(body, rwSigs, lctx.memos, lctx.propsMap, lctx.propName, skipDecls, lctx.propKeys)
 	}
 	node, _, ok := parseJSX(exprText)
+	rootVar := ""
 	if !ok {
-		if lctx.usesFrame != nil && *lctx.usesFrame {
-			lctx.use("$f")
-			frameDecl = "const $: any = $f();\n"
+		trimmedRet := strings.TrimSpace(exprText)
+		isHeadless := trimmedRet == "null" || trimmedRet == "false" || trimmedRet == "undefined"
+		hasBitWork := lctx.isBitMode() && (len(lctx.bit.mountInsertionEffects) > 0 || len(lctx.bit.mountLayoutEffects) > 0 || len(lctx.bit.mountEffects) > 0 || len(lctx.bit.slots) > 0 || len(lctx.bit.disposes) > 0 || len(lctx.bit.layoutDisposes) > 0 || len(lctx.bit.refDisposes) > 0 || len(lctx.propUpdates) > 0 || lctx.bit.hasPropEffects() || lctx.bit.hasPropLayoutEffects() || lctx.bit.hasPropInsertionEffects() || lctx.bit.hasPropMemos())
+		if isHeadless && hasBitWork {
+			rootVar = lctx.nextVar("e")
+			lctx.bindings = append(lctx.bindings, fmt.Sprintf("const %s: any = document.createComment('');", rootVar))
+		} else {
+			if lctx.isBitMode() {
+				frameDecl = "let _d: number = 0; let _fl: () => void = () => {};\n"
+			} else if lctx.usesFrame != nil && *lctx.usesFrame {
+				lctx.use("$f")
+				frameDecl = "const $: any = $f();\n"
+			}
+			return frameDecl + tsshim.RewriteBodyIdentifiers(body, rwSigs, lctx.memos, lctx.propsMap, lctx.propName, skipDecls, lctx.propKeys)
 		}
-		return frameDecl + tsshim.RewriteBodyIdentifiers(body, lctx.signals, lctx.memos, lctx.propsMap, lctx.propName, skipDecls, lctx.propKeys)
+	} else {
+		rootVar = lctx.emitRoot(node)
 	}
-
-	rootVar := lctx.emitRoot(node)
-	if lctx.usesFrame != nil && *lctx.usesFrame {
+	if lctx.isBitMode() {
+		if len(lctx.bit.slots) > 0 {
+			frameDecl = "let _d: number = 0; let _fl!: () => void;\n"
+		} else {
+			frameDecl = "let _d: number = 0;\n"
+		}
+		if lctx.bit.hasDynSubs {
+			frameDecl += "const _ds: Array<[number, (_c?: number) => void]> = [];\n"
+		}
+		if lctx.bit.hasStateEffects() {
+			frameDecl += "let _es: number = 0;\n"
+		}
+		if lctx.bit.hasPropEffects() {
+			frameDecl += "let _ep: number = 0;\n"
+		}
+	} else if lctx.usesFrame != nil && *lctx.usesFrame {
 		lctx.use("$f")
 		frameDecl = "const $: any = $f();\n"
 	}
@@ -657,14 +2278,135 @@ func lowerReturnJSX(body string, lctx *lowerContext, skipDecls map[string]bool) 
 		setupParts = append(setupParts, *lctx.propDecls...)
 	}
 	setupParts = append(setupParts, lctx.bindings...)
-	if len(lctx.effects) > 0 {
+	if lctx.isBitMode() {
+		for _, bm := range lctx.bit.memos {
+			if bm.isImplicit {
+				setupParts = append(setupParts, fmt.Sprintf("let %s: any = %s;", bm.name, bm.initExpr))
+			}
+		}
+		for _, me := range lctx.bit.mountInsertionEffects {
+			setupParts = append(setupParts, me.decl)
+		}
+		for _, me := range lctx.bit.mountLayoutEffects {
+			setupParts = append(setupParts, me.decl)
+		}
+		for _, me := range lctx.bit.mountEffects {
+			// Hoist effect declarations above `_fl` / `_fle` so they can call `_ef$N()` cleanly.
+			setupParts = append(setupParts, me.decl)
+		}
+		if lctx.bit.hasStateEffects() {
+			setupParts = append(setupParts, lctx.bit.emitStateEffectsFlushFn())
+		}
+		if lctx.bit.hasPropEffects() {
+			setupParts = append(setupParts, lctx.bit.emitPropEffectsFlushFn())
+		}
+		if len(lctx.bit.slots) > 0 {
+			setupParts = append(setupParts, lctx.bit.emitFlushFn())
+		}
+	}
+	hasPropEff := lctx.isBitMode() && lctx.bit.hasPropEffects()
+	hasPropLay := lctx.isBitMode() && lctx.bit.hasPropLayoutEffects()
+	hasPropIns := lctx.isBitMode() && lctx.bit.hasPropInsertionEffects()
+	hasPropMemo := lctx.isBitMode() && lctx.bit.hasPropMemos()
+	if len(lctx.propUpdates) > 0 || hasPropEff || hasPropLay || hasPropIns || hasPropMemo {
+		var propCases []string
+		if hasPropMemo {
+			var pmBuf strings.Builder
+			emitMemoPhase(&pmBuf, lctx.bit.memos, "_m", true)
+			propCases = append(propCases, strings.TrimSpace(pmBuf.String()))
+		}
+		if hasPropIns {
+			var insBuf strings.Builder
+			emitEffectPhase(&insBuf, lctx.bit.insertionEffects, "_m", true)
+			if insBuf.Len() > 0 {
+				propCases = append(propCases, strings.TrimSpace(insBuf.String()))
+			}
+		}
+		for _, pu := range lctx.propUpdates {
+			if pu.body != "" {
+				if pu.mask < 0 {
+					propCases = append(propCases, fmt.Sprintf("if (_m) { %s }", pu.body))
+				} else {
+					propCases = append(propCases, fmt.Sprintf("if (_m & %d) { %s }", pu.mask, pu.body))
+				}
+			} else if pu.mask < 0 {
+				propCases = append(propCases, fmt.Sprintf("if (_m) %s();", pu.fn))
+			} else {
+				propCases = append(propCases, fmt.Sprintf("if (_m & %d) %s();", pu.mask, pu.fn))
+			}
+		}
+		if hasPropLay {
+			var layBuf strings.Builder
+			emitEffectPhase(&layBuf, lctx.bit.layoutEffects, "_m", true)
+			if layBuf.Len() > 0 {
+				propCases = append(propCases, strings.TrimSpace(layBuf.String()))
+			}
+		}
+		if hasPropEff {
+			uMask, allProps := lctx.bit.propEffectsUnionMask()
+			if allProps {
+				propCases = append(propCases, "if (_m) { if (!_ep) $qp(_fle); _ep |= _m; }")
+			} else if uMask > 0 {
+				propCases = append(propCases, fmt.Sprintf("if (_m & %d) { if (!_ep) $qp(_fle); _ep |= _m; }", uMask))
+			}
+		}
+		setupParts = append(setupParts, fmt.Sprintf("%s.$u = (_m: number): void => { %s };", rootVar, strings.Join(propCases, " ")))
+	}
+	if lctx.isBitMode() {
+		if len(lctx.bit.layoutDisposes) > 0 {
+			setupParts = append(setupParts, fmt.Sprintf("%s.__nnLayoutDispose = (): void => { %s };", rootVar, strings.Join(lctx.bit.layoutDisposes, " ")))
+		}
+		dispBody := "_d = -1;"
+		if len(lctx.bit.refDisposes) > 0 {
+			dispBody += " " + strings.Join(lctx.bit.refDisposes, " ")
+		}
+		if len(lctx.bit.disposes) > 0 {
+			dispBody += " " + strings.Join(lctx.bit.disposes, " ")
+		}
+		setupParts = append(setupParts, fmt.Sprintf("%s.__nnDispose = (): void => { %s };", rootVar, dispBody))
+		if len(lctx.bit.mountEffects) > 0 {
+			lctx.use("$qp")
+			var calls []string
+			for _, me := range lctx.bit.mountEffects {
+				calls = append(calls, me.call)
+			}
+			clearEs := ""
+			if lctx.bit.hasStateEffects() {
+				clearEs = "_es = 0; "
+			}
+			setupParts = append(setupParts, fmt.Sprintf("$qp(() => { if (_d >= 0) { %s%s } });", clearEs, strings.Join(calls, " ")))
+		}
+		if len(lctx.bit.mountInsertionEffects) > 0 {
+			var insCalls []string
+			for _, me := range lctx.bit.mountInsertionEffects {
+				if me.call != "" {
+					insCalls = append(insCalls, me.call)
+				}
+			}
+			if len(insCalls) > 0 {
+				setupParts = append(setupParts, fmt.Sprintf("if (_d >= 0) { %s }", strings.Join(insCalls, " ")))
+			}
+		}
+		if len(lctx.bit.mountLayoutEffects) > 0 {
+			var layCalls []string
+			for _, me := range lctx.bit.mountLayoutEffects {
+				if me.call != "" {
+					layCalls = append(layCalls, me.call)
+				}
+			}
+			if len(layCalls) > 0 {
+				lctx.use("$flSync")
+				setupParts = append(setupParts, fmt.Sprintf("if (_d >= 0) { %s $flSync(); }", strings.Join(layCalls, " ")))
+			}
+		}
+	} else if len(lctx.effects) > 0 {
 		setupParts = append(setupParts, fmt.Sprintf("queueMicrotask(() => { if (!$._disposed) { %s } });", strings.Join(lctx.effects, "\n  ")))
 	}
 	setup := strings.Join(setupParts, "\n  ")
 
 	// Rewrite signal/memo/prop identifier reads across the ENTIRE prefix using the official
 	// TypeScript/tsc AST — zero line splitting, zero heuristics, 100% scope-aware.
-	prefix := tsshim.RewriteBodyIdentifiers(body[:kwStart], lctx.signals, lctx.memos, lctx.propsMap, lctx.propName, skipDecls, lctx.propKeys)
+	prefix := tsshim.RewriteBodyIdentifiers(body[:kwStart], rwSigs, lctx.memos, lctx.propsMap, lctx.propName, skipDecls, lctx.propKeys)
 
 	return fmt.Sprintf("%s%s\n  %s\n  return %s;\n", frameDecl, prefix, setup, rootVar)
 }

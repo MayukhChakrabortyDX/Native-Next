@@ -10,7 +10,7 @@ import (
 // official TypeScript/tsc AST. Automatically handles comments, strings, template
 // literals, shorthand `{ count }`, member access `obj.count`, and shadowed params.
 func (c *lowerContext) rewriteExpr(expr string) string {
-	return tsshim.RewriteExprIdentifiers(expr, c.signals, c.memos, c.propsMap, c.propName, c.propKeys)
+	return tsshim.RewriteExprIdentifiers(expr, c.rewriteSignalsForAST(), c.memos, c.propsMap, c.propName, c.propKeys)
 }
 
 // collectDeps returns deduplicated signal names referenced by expr using the
@@ -21,6 +21,22 @@ func (c *lowerContext) collectDeps(expr string) []string {
 
 func isIdentPart(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$'
+}
+
+func isValidIdent(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	b0 := s[0]
+	if !((b0 >= 'a' && b0 <= 'z') || (b0 >= 'A' && b0 <= 'Z') || b0 == '_' || b0 == '$') {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if !isIdentPart(s[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func lastNonWSByte(s string, before int) byte {

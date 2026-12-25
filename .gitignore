@@ -21,6 +21,7 @@ tests/
 **/.vercel/
 **/fast_build/
 **/dist/
+**/dist-compiled/
 **/out/
 **/cache/
 website/website_native/

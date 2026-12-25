@@ -2,7 +2,7 @@
 
 **Target Project:** [`arhamkhnz/next-shadcn-admin-dashboard`](https://github.com/arhamkhnz/next-shadcn-admin-dashboard) @ `fe2ab2e` (39 App Router routes, 358 TS/TSX files, Next.js `16.5.3`, React `^19.3.1`, Recharts v3, Radix UI, TanStack Table, Zustand, Tailwind v4)
 
-**Environment:** Windows_NT 10.0.26300 (x64) | AMD Ryzen 7 7700 8-Core Processor (16 cores, 31 GB RAM) | Node `v22.17.0` | Go `go1.27.4` | Chrome `Chrome/159.0.8154.108`
+**Environment:** Windows_NT 10.0.26300 (x64) | AMD Ryzen 7 7700 8-Core Processor (16 cores, 31 GB RAM) | Node `v22.17.0` | Go `go1.27.4` | Chrome `Chrome/159.0.8154.113`
 
 **Reproduce:** `node scripts/comprehensive-benchmark.mjs`
 
@@ -12,10 +12,10 @@
 
 | Metric | Next.js (`next build`) | Native Next (`ncc compile`) | Comparison |
 |---|---:|---:|---:|
-| **Cold Build Time** | 56.52 s | **3.88 s** | **14.57×** faster |
-| **Warm Build Time** | 12.56 s | **4.18 s** | **3.00×** faster |
-| **Total Client JS (Raw)** | 4260.9 KB (105 files) | **3126.9 KB** (125 files) | -26.6% |
-| **Total Client JS (Gzip-9)** | 1326.1 KB | **872.4 KB** | -34.2% |
+| **Cold Build Time** | 0 s | **0 s** | — faster |
+| **Warm Build Time** | 0 s | **0 s** | — faster |
+| **Total Client JS (Raw)** | 4260.9 KB (105 files) | **3121.2 KB** (125 files) | -26.7% |
+| **Total Client JS (Gzip-9)** | 1326.1 KB | **876.1 KB** | -33.9% |
 | **Largest JS Chunk (Raw)** | 347.4 KB | 443.9 KB | +27.8% |
 | **Total Client CSS (Raw / Gzip-9)** | 591.7 KB / 103.8 KB | 1006.7 KB / 143.3 KB | +38.1% |
 
@@ -25,26 +25,26 @@
 
 | Route | Next.js p50 / p95 | NCC p50 / p95 | Next.js req/s | NCC req/s | Speedup |
 |---|---:|---:|---:|---:|---:|
-| `/` | 2.42ms / 5.2ms | **0.33ms / 0.39ms** | 868 | **2857** | **3.29×** |
-| `/dashboard/default` | 14.38ms / 18.33ms | **1.2ms / 3.38ms** | 93 | **1364** | **14.67×** |
-| `/dashboard/users` | 19.03ms / 24.84ms | **0.84ms / 1.05ms** | 66 | **1913** | **28.98×** |
-| `/auth/v1/login` | 1.77ms / 2.21ms | **0.34ms / 0.42ms** | 974 | **3498** | **3.59×** |
+| `/` | 2.25ms / 4.74ms | **0.35ms / 0.39ms** | 961 | **2973** | **3.09×** |
+| `/dashboard/default` | 16.18ms / 21.59ms | **1.18ms / 3.74ms** | 84 | **1361** | **16.20×** |
+| `/dashboard/users` | 16.91ms / 19.39ms | **0.86ms / 1.74ms** | 70 | **2066** | **29.51×** |
+| `/auth/v1/login` | 1.91ms / 2.28ms | **0.36ms / 0.44ms** | 1061 | **3472** | **3.27×** |
 
 ## 3. Client-Side Runtime Performance (10 Routes, 3-Run Median, Cold Cache)
 
 | Route | Next Script | NCC Script | Speedup | Next Heap | NCC Heap | Next FCP | NCC FCP | Live DOM (Next / NCC) | Comments (Next / NCC) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `/` | 65.7ms | **8.8ms** | **7.47×** | 6.18MB | **2.31MB** | 144ms | 68ms | 191 / 144 | 7 / **0** |
-| `/dashboard/default` | 263.7ms | **161.1ms** | **1.64×** | 21.8MB | **17.01MB** | 120ms | 76ms | 1188 / 1282 | 31 / **116** |
-| `/dashboard/crm` | 164ms | **68ms** | **2.41×** | 16.09MB | **10.42MB** | 144ms | 124ms | 1452 / 1522 | 17 / **103** |
-| `/dashboard/finance` | 201.6ms | **104.1ms** | **1.94×** | 16.44MB | **10.76MB** | 156ms | 96ms | 1050 / 1118 | 23 / **104** |
-| `/dashboard/analytics` | 199.7ms | **126.7ms** | **1.58×** | 17.52MB | **12.58MB** | 124ms | 84ms | 1083 / 1267 | 5 / **154** |
-| `/dashboard/kanban` | 101.4ms | **24.7ms** | **4.11×** | 10.78MB | **7.33MB** | 152ms | 64ms | 1513 / 1586 | 20 / **100** |
-| `/dashboard/chat` | 122.3ms | **30.5ms** | **4.01×** | 12.19MB | **7.11MB** | 104ms | 64ms | 440 / 479 | 5 / **47** |
-| `/dashboard/mail` | 148.4ms | **30.9ms** | **4.80×** | 14.69MB | **7.65MB** | 88ms | 88ms | 440 / 479 | 5 / **47** |
-| `/auth/v1/login` | 69.2ms | **21.6ms** | **3.20×** | 6.53MB | **4.26MB** | 76ms | 84ms | 85 / 54 | 5 / **0** |
-| `/dashboard/users` | 110ms | **21.3ms** | **5.16×** | 12.34MB | **7.1MB** | 148ms | 84ms | 1457 / 1528 | 13 / **89** |
-| **10-Route Aggregate** | **1446ms** | **597.7ms** | **2.42×** | **13.46MB avg** | **8.65MB avg** | — | — | — | — |
+| `/` | 74.6ms | **10.3ms** | **7.24×** | 5.81MB | **2.33MB** | 160ms | 72ms | 191 / 144 | 7 / **0** |
+| `/dashboard/default` | 302.3ms | **174.9ms** | **1.73×** | 21.81MB | **17.38MB** | 132ms | 100ms | 1188 / 1273 | 31 / **116** |
+| `/dashboard/crm` | 181.5ms | **76.6ms** | **2.37×** | 16.33MB | **10.41MB** | 144ms | 108ms | 1452 / 1513 | 17 / **103** |
+| `/dashboard/finance` | 230.6ms | **117.6ms** | **1.96×** | 16.54MB | **10.8MB** | 160ms | 72ms | 1050 / 1109 | 23 / **104** |
+| `/dashboard/analytics` | 230.6ms | **146.1ms** | **1.58×** | 17.72MB | **11.15MB** | 144ms | 100ms | 1083 / 1260 | 5 / **155** |
+| `/dashboard/kanban` | 113.1ms | **27.2ms** | **4.16×** | 10.82MB | **7.43MB** | 176ms | 100ms | 1513 / 1580 | 20 / **103** |
+| `/dashboard/chat` | 128.9ms | **35.5ms** | **3.63×** | 11.97MB | **7.79MB** | 148ms | 96ms | 440 / 470 | 5 / **47** |
+| `/dashboard/mail` | 125.6ms | **35ms** | **3.59×** | 13.99MB | **7.78MB** | 92ms | 68ms | 440 / 470 | 5 / **47** |
+| `/auth/v1/login` | 73.1ms | **23.8ms** | **3.07×** | 6.57MB | **4.27MB** | 108ms | 84ms | 85 / 54 | 5 / **0** |
+| `/dashboard/users` | 114.7ms | **24.5ms** | **4.68×** | 12.31MB | **7.13MB** | 168ms | 88ms | 1457 / 1488 | 13 / **90** |
+| **10-Route Aggregate** | **1575ms** | **671.5ms** | **2.35×** | **13.39MB avg** | **8.65MB avg** | — | — | — | — |
 
 ## 4. Behavioral Parity & Interactive Latency
 
@@ -67,13 +67,13 @@
 
 | Interaction | Next.js Reference | Native Next (`ncc`) |
 |---|---|---|
-| Theme Toggle (`dark` class, 5× median) | PASS (30ms) | **PASS (32ms)** |
-| Sidebar Collapse/Expand (5× median) | PASS (54.3ms) | **PASS (166.6ms)** |
-| Search Command Dialog `⌘J` (3× median) | PASS (0.2ms) | **PASS (0.3ms)** |
-| TanStack Table Search Filter `10→1` (5× median) | PASS (33.4ms) | **PASS (32.7ms)** |
-| Client Soft Navigation `→ /dashboard/crm` | PASS (92.9ms) | **PASS (1.2ms)** |
+| Theme Toggle (`dark` class, 5× median) | PASS (33ms) | **PASS (32.5ms)** |
+| Sidebar Collapse/Expand (5× median) | PASS (56.7ms) | **PASS (166.2ms)** |
+| Search Command Dialog `⌘J` (3× median) | PASS (0.3ms) | **PASS (0.3ms)** |
+| TanStack Table Search Filter `10→1` (5× median) | PASS (32.9ms) | **PASS (32.9ms)** |
+| Client Soft Navigation `→ /dashboard/crm` | PASS (91.2ms) | **PASS (1.4ms)** |
 
 ## 5. Honest Tradeoffs & Areas Where Next.js Still Leads
 
 - **Per-Route JS Request Fan-Out:** NCC emits finer-grained esbuild shared chunks (e.g. `32` JS requests vs Next.js `27` on `/dashboard/default`). Over HTTP/1.1 localhost this increases network queuing slightly; HTTP/2 multiplexing or chunk coalescing will close this gap.
-- **CDP Detached Nodes:** On compat-heavy routes (Recharts/Radix), `_morphNode` diffs via temporary DOM subtrees, leaving more transient detached nodes awaiting GC (`10123` vs Next.js `1672` on `/dashboard/default`), even though live DOM node count (`1282` vs `1188`) and JS heap (`17.01MB` vs `21.8MB`) are already lower.
+- **CDP Detached Nodes:** On compat-heavy routes (Recharts/Radix), `_morphNode` diffs via temporary DOM subtrees, leaving more transient detached nodes awaiting GC (`10114` vs Next.js `1670` on `/dashboard/default`), even though live DOM node count (`1273` vs `1188`) and JS heap (`17.38MB` vs `21.81MB`) are already lower.

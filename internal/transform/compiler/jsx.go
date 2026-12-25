@@ -3,6 +3,7 @@ package compiler
 import (
 	"fmt"
 	"html"
+	"sort"
 	"strings"
 	"unicode"
 
@@ -37,11 +38,17 @@ type lowerContext struct {
 	helpers      map[string]bool
 	signals      map[string]string // stateVar -> setter
 	memos        map[string]bool
+	refs         map[string]bool   // local useRef bindings (guaranteed stable { current } object, 0 bits)
 	staticArrays map[string][]staticItem
-	propName     string
-	propsMap     map[string]string // destructured prop local name -> default expr ("" if none)
-	propKeys     map[string]string // destructured prop local name -> external prop key (when renamed)
-	localVars    map[string]bool   // AST-declared local variables in enclosing scope (may hold string tags like `const Tag = "h2"`)
+	propName      string
+	propsMap      map[string]string // destructured prop local name -> default expr ("" if none)
+	propKeys      map[string]string // destructured prop local name -> external prop key (when renamed)
+	propBits      map[string]int    // destructured prop local name -> static bit (1 << i)
+	nextPropBit   int               // next available bit index in `_m` for prop-dependent cached memos
+	propMemoMasks map[string]int    // prop-derived memo name -> union of prop bits
+	propUpdates   []bitUpdate       // DOM updaters triggered via `el.$u(propMask)`
+	bit           *bitState         // shared component-level bitmask state (nil or !enabled in legacy $f mode)
+	localVars     map[string]bool   // AST-declared local variables in enclosing scope (may hold string tags like `const Tag = "h2"`)
 	nodeID       *int
 	tmplID       *int
 	unrolled     int
@@ -65,7 +72,7 @@ func (c *lowerContext) markFrame() {
 
 func (c *lowerContext) hasTreeDeps(deps []string) (hasTree bool, boxDeps []string) {
 	for _, d := range deps {
-		if strings.HasPrefix(c.signals[d], "#") || c.memos[d] {
+		if strings.HasPrefix(c.signals[d], "#") || strings.HasPrefix(c.signals[d], "@") || c.memos[d] {
 			hasTree = true
 		} else {
 			boxDeps = append(boxDeps, d)
@@ -83,11 +90,17 @@ func (c *lowerContext) nextVar(prefix string) string {
 	return fmt.Sprintf("_%s$%d", prefix, *c.nodeID)
 }
 
-func (c *lowerContext) addTemplate(htmlStr string) string {
+func (c *lowerContext) addTemplate(htmlStr string, isSVG bool) string {
 	id := fmt.Sprintf("_tmpl$%d", *c.tmplID)
 	*c.tmplID++
-	// Zero-runtime native <template> hoisting: parsed once at module scope.
-	c.templates = append(c.templates, fmt.Sprintf("const %s: HTMLTemplateElement = document.createElement(\"template\");\n%s.innerHTML = %q;", id, id, htmlStr))
+	c.use("template")
+	// Lazy <template> hoisting: parses HTML only on first component mount and releases
+	// the HTMLTemplateElement + DocumentFragment so unmounted suites retain 0 DOM nodes.
+	if isSVG {
+		c.templates = append(c.templates, fmt.Sprintf("const %s = template(%q, true);", id, htmlStr))
+	} else {
+		c.templates = append(c.templates, fmt.Sprintf("const %s = template(%q);", id, htmlStr))
+	}
 	return id
 }
 
@@ -151,6 +164,9 @@ func (c *lowerContext) emitRoot(n *jsxNode) string {
 			return c.emitRoot(&jsxNode{isFragment: true, children: bodyNode.children})
 		}
 	}
+	if n.isExpr || n.isText {
+		return c.emitChildStandalone(n)
+	}
 	if n.isFragment {
 		c.use("fragment")
 		var items []string
@@ -160,6 +176,30 @@ func (c *lowerContext) emitRoot(n *jsxNode) string {
 		return fmt.Sprintf("fragment([%s])", strings.Join(items, ", "))
 	}
 	if isComponentTag(n.tag) {
+		if c.isBitMode() {
+			rootVar := c.nextVar("el")
+			expr := c.emitComponentCall(n)
+			c.bindings = append(c.bindings, fmt.Sprintf("let %s: any = (%s); while (%s && %s.$$nn) %s = %s.__nnRender();", rootVar, expr, rootVar, rootVar, rootVar, rootVar))
+			tagExpr := c.rewriteExpr(n.tag)
+			totalMask, pmExpr := c.buildPerPropMaskExpr(tagExpr, n.attrs)
+			if totalMask > 0 {
+				uVar := c.nextVar("u")
+				c.bindings = append(c.bindings, fmt.Sprintf(
+					"const %s = (_cm: number = 0): void => { const _t: any = Array.isArray(%s) ? %s[%s.length - 1] : %s; if (_t && _t.__nnProv && _t.__nnProv.has(%s)) { _t.__nnProv.get(%s)(); return; } if (_t && typeof _t.$u === 'function') { const _pm = %s; if (_pm) _t.$u(_pm); } else if (_t && typeof _t.__nnUpdateProps === 'function') { const _desc: any = (%s); _t.__nnUpdateProps(_desc && _desc.$$nn ? _desc.props : {}); } };",
+					uVar, rootVar, rootVar, rootVar, rootVar, tagExpr, tagExpr, pmExpr, expr,
+				))
+				if c.isSub {
+					c.bit.hasDynSubs = true
+					c.bindings = append(c.bindings, fmt.Sprintf(
+						"const %s_e: [number, (_c?: number) => void] = [%d, %s]; _ds.push(%s_e); if (%s) { const _od = %s.__nnDispose; %s.__nnDispose = (): void => { const _di = _ds.indexOf(%s_e); if (_di >= 0) _ds.splice(_di, 1); if (typeof _od === 'function') _od(); }; }",
+						uVar, totalMask, uVar, uVar, rootVar, rootVar, rootVar, uVar,
+					))
+				} else {
+					c.bit.domUpdates = append(c.bit.domUpdates, bitUpdate{mask: totalMask, fn: uVar})
+				}
+			}
+			return rootVar
+		}
 		return c.emitComponentCall(n)
 	}
 
@@ -174,11 +214,11 @@ func (c *lowerContext) emitRoot(n *jsxNode) string {
 	rawHTML := htmlBuf.String()
 	cloneExpr := ""
 	if isSVGChildTag(n.tag) {
-		tmplID := c.addTemplate("<svg>" + rawHTML + "</svg>")
-		cloneExpr = fmt.Sprintf("%s.content.firstChild!.firstChild!.cloneNode(true)", tmplID)
+		tmplID := c.addTemplate("<svg>"+rawHTML+"</svg>", true)
+		cloneExpr = fmt.Sprintf("%s()", tmplID)
 	} else {
-		tmplID := c.addTemplate(rawHTML)
-		cloneExpr = fmt.Sprintf("%s.content.firstChild!.cloneNode(true)", tmplID)
+		tmplID := c.addTemplate(rawHTML, false)
+		cloneExpr = fmt.Sprintf("%s()", tmplID)
 	}
 	// Unified CSR + Hydration: top-level component root attaches to $h ONLY when $h is a real
 	// DOM Node (never when third-party callbacks like Recharts `shape(props, index)` pass a
@@ -187,7 +227,7 @@ func (c *lowerContext) emitRoot(n *jsxNode) string {
 		c.bindings = append(c.bindings, fmt.Sprintf("const %s: any = %s;", rootVar, cloneExpr))
 	} else {
 		c.bindings = append(c.bindings, fmt.Sprintf("const %s: any = $h instanceof Node ? $h : %s;", rootVar, cloneExpr))
-		if c.usesFrame != nil && *c.usesFrame {
+		if !c.isBitMode() && c.usesFrame != nil && *c.usesFrame {
 			c.use("$d")
 			c.bindings = append(c.bindings, fmt.Sprintf("%s.__nnDispose = (): void => $d($);", rootVar))
 		}
@@ -213,6 +253,16 @@ func (c *lowerContext) emitChildStandalone(n *jsxNode) string {
 		return fmt.Sprintf("document.createTextNode(%q)", n.text)
 	}
 	if n.isExpr {
+		if c.isBitMode() && len(c.collectDeps(n.expr)) > 0 {
+			aVar := c.nextVar("a")
+			fVar := c.nextVar("fr")
+			var walks []string
+			sub := c.childContext()
+			sub.emitDynamicChild(aVar, n.expr, &walks, anchorBefore, false)
+			c.templates = append(c.templates, sub.templates...)
+			return fmt.Sprintf("(() => { const %s = document.createDocumentFragment(); const %s = document.createComment(''); %s.append(%s); %s return %s; })()",
+				fVar, aVar, fVar, aVar, strings.Join(walks, " "), fVar)
+		}
 		c.use("toNodes")
 		c.use("fragment")
 		rewritten := c.rewriteExpr(n.expr)
@@ -239,7 +289,7 @@ func (c *lowerContext) emitComponentCall(n *jsxNode) string {
 			props = append(props, fmt.Sprintf("%s: true", propKey(a.name)))
 		} else if a.isExpr {
 			rewritten := c.rewriteExpr(a.expr)
-			if len(c.collectDeps(a.expr)) > 0 && !strings.HasPrefix(a.name, "on") {
+			if !isStaticInlineHandler(a) && (len(c.collectDeps(a.expr)) > 0 || c.propMaskForExpr(a.expr) > 0) {
 				props = append(props, fmt.Sprintf("get %s() { return %s; }", propKey(a.name), rewritten))
 			} else {
 				props = append(props, fmt.Sprintf("%s: %s", propKey(a.name), rewritten))
@@ -269,12 +319,13 @@ func (c *lowerContext) emitComponentCall(n *jsxNode) string {
 	propsExpr = fmt.Sprintf("{ %s }", strings.Join(props, ", "))
 	if c.localVars[n.tag] {
 		c.use("dynTag")
+		tagExpr := c.rewriteExpr(n.tag)
 		if c.propDecls != nil && len(n.attrs) > 0 {
 			pVar := c.nextVar("p")
 			*c.propDecls = append(*c.propDecls, fmt.Sprintf("let %s: any;", pVar))
-			return fmt.Sprintf("dynTag(%s, %s ?? (%s = %s))", n.tag, pVar, pVar, propsExpr)
+			return fmt.Sprintf("dynTag(%s, %s ?? (%s = %s))", tagExpr, pVar, pVar, propsExpr)
 		}
-		return fmt.Sprintf("dynTag(%s, %s)", n.tag, propsExpr)
+		return fmt.Sprintf("dynTag(%s, %s)", tagExpr, propsExpr)
 	}
 	tagExpr := c.rewriteExpr(n.tag)
 	// Cache component props object in enclosing component scope so Suspense retries
@@ -331,6 +382,20 @@ func (c *lowerContext) buildTemplate(n *jsxNode, htmlBuf *strings.Builder, elVar
 			htmlBuf.WriteByte('"')
 		} else {
 			dynAttrs = append(dynAttrs, a)
+		}
+	}
+
+	// For `<form action={fn}>`, allocate a shared `$formCtx` cell so any child calling
+	// `useFormStatus()` subscribes to this form's live submission status.
+	formCellVar := ""
+	if strings.EqualFold(n.tag, "form") {
+		for _, a := range dynAttrs {
+			if a.name == "action" {
+				c.use("$formCtx")
+				formCellVar = c.nextVar("fc")
+				*walks = append(*walks, fmt.Sprintf("const %s: any = { v: $formCtx._value, s: new Set() }; $formCtx._cellStack.push(%s);", formCellVar, formCellVar))
+				break
+			}
 		}
 	}
 
@@ -555,16 +620,21 @@ func (c *lowerContext) buildTemplate(n *jsxNode, htmlBuf *strings.Builder, elVar
 					c.emitDynamicChild(targetVar, ch.expr, walks, sl.anchorMode, sl.isFixedSibling)
 				} else if isComponentTag(ch.tag) || ch.isFragment {
 					var attrDeps []string
+					var reactiveProps []string
 					if isComponentTag(ch.tag) {
 						seenDep := map[string]bool{}
 						for _, a := range ch.attrs {
-							if !a.isExpr || strings.HasPrefix(a.name, "on") {
+							if !a.isExpr || isStaticInlineHandler(a) {
 								continue
 							}
-							for _, d := range c.collectDeps(a.expr) {
-								if !seenDep[d] {
-									seenDep[d] = true
-									attrDeps = append(attrDeps, d)
+							ad := c.collectDeps(a.expr)
+							if len(ad) > 0 {
+								reactiveProps = append(reactiveProps, a.name)
+								for _, d := range ad {
+									if !seenDep[d] {
+										seenDep[d] = true
+										attrDeps = append(attrDeps, d)
+									}
 								}
 							}
 						}
@@ -573,7 +643,12 @@ func (c *lowerContext) buildTemplate(n *jsxNode, htmlBuf *strings.Builder, elVar
 					if len(attrDeps) > 0 {
 						sub.propDecls = nil
 					}
-					expr := sub.emitRoot(ch)
+					var expr string
+					if isComponentTag(ch.tag) && len(attrDeps) > 0 {
+						expr = sub.emitComponentCall(ch)
+					} else {
+						expr = sub.emitRoot(ch)
+					}
 					c.templates = append(c.templates, sub.templates...)
 					if len(sub.bindings) > 0 {
 						*walks = append(*walks, sub.bindings...)
@@ -581,29 +656,57 @@ func (c *lowerContext) buildTemplate(n *jsxNode, htmlBuf *strings.Builder, elVar
 					isCont := sl.anchorMode == anchorContainerSole || sl.anchorMode == anchorContainerEnd
 					if len(attrDeps) > 0 {
 						nsVar := c.nextVar("cn")
-						c.markFrame()
-						c.use("$w")
-						c.use("untrack")
-						var depReads []string
-						for _, d := range attrDeps {
-							if slot, ok := c.signals[d]; ok && strings.HasPrefix(slot, "#") {
-								c.use("$g")
-								depReads = append(depReads, fmt.Sprintf("$g($, %s);", slot[1:]))
-							}
+						tagExpr := c.rewriteExpr(ch.tag)
+						var pmParts []string
+						for _, pn := range reactiveProps {
+							pmParts = append(pmParts, fmt.Sprintf("((%s as any)?.$m?.[%q] || 0)", tagExpr, pn))
+						}
+						pmExpr := "0"
+						if len(pmParts) > 0 {
+							pmExpr = strings.Join(pmParts, " | ")
 						}
 						c.use("toNodes")
-						mountStmt := fmt.Sprintf("if (%s.parentNode && _ns.length > 0) { %s = _ns; if ((%s as any)?.__nnNative) %s_n = true; %s.before(..._ns); }", targetVar, nsVar, c.rewriteExpr(ch.tag), nsVar, targetVar)
+						mountStmt := fmt.Sprintf("if (%s.parentNode && _ns.length > 0) { %s = _ns; if ((%s as any)?.__nnNative) %s_n = true; %s.before(..._ns); }", targetVar, nsVar, tagExpr, nsVar, targetVar)
 						if isCont {
 							if sl.anchorMode == anchorContainerSole {
-								mountStmt = fmt.Sprintf("if (_ns.length > 0) { %s = _ns; if ((%s as any)?.__nnNative) %s_n = true; %s.replaceChildren(..._ns); }", nsVar, c.rewriteExpr(ch.tag), nsVar, targetVar)
+								mountStmt = fmt.Sprintf("if (_ns.length > 0) { %s = _ns; if ((%s as any)?.__nnNative) %s_n = true; %s.replaceChildren(..._ns); }", nsVar, tagExpr, nsVar, targetVar)
 							} else {
-								mountStmt = fmt.Sprintf("if (_ns.length > 0) { %s = _ns; if ((%s as any)?.__nnNative) %s_n = true; %s.append(..._ns); }", nsVar, c.rewriteExpr(ch.tag), nsVar, targetVar)
+								mountStmt = fmt.Sprintf("if (_ns.length > 0) { %s = _ns; if ((%s as any)?.__nnNative) %s_n = true; %s.append(..._ns); }", nsVar, tagExpr, nsVar, targetVar)
 							}
 						}
-						*walks = append(*walks, fmt.Sprintf(
-							"let %s: Node[] = []; let %s_n = false; $w($, () => { %s untrack(() => { if (%s_n) return; const _last: any = %s.length > 0 ? %s[%s.length - 1] : null; if (_last && typeof _last.__nnUpdateProps === 'function') { const _desc: any = (%s); _last.__nnUpdateProps(_desc && _desc.$$nn ? _desc.props : {}); return; } for (let _i = 0; _i < %s.length; _i++) { const _old: any = %s[_i]; if (_old && _old.__nnDispose) _old.__nnDispose(); if (_old && _old.parentNode) _old.remove(); } %s = []; let _r: any = (%s); const _ns = toNodes(_r); %s }); }); $.c.push(() => { for (let _i = 0; _i < %s.length; _i++) { const _old: any = %s[_i]; if (_old && _old.__nnDispose) _old.__nnDispose(); if (_old && _old.parentNode) _old.remove(); } });",
-							nsVar, nsVar, strings.Join(depReads, " "), nsVar, nsVar, nsVar, nsVar, expr, nsVar, nsVar, nsVar, expr, mountStmt, nsVar, nsVar,
-						))
+						if c.isBitMode() {
+							c.use("$unmount")
+							_, exactPmExpr := c.buildPerPropMaskExpr(tagExpr, ch.attrs)
+							*walks = append(*walks, fmt.Sprintf("let %s: Node[] = []; let %s_n = false;", nsVar, nsVar))
+							fnBody := fmt.Sprintf(
+								"const _last: any = %s.length > 0 ? %s[%s.length - 1] : null; if (_last && _last.__nnProv && _last.__nnProv.has(%s)) { _last.__nnProv.get(%s)(); return; } if (_last && typeof _last.$u === 'function') { const _pm = _cm ? (%s) : (%s); if (_pm) _last.$u(_pm); return; } if (%s_n) return; if (_last && typeof _last.__nnUpdateProps === 'function') { const _desc: any = (%s); _last.__nnUpdateProps(_desc && _desc.$$nn ? _desc.props : {}); return; } for (let _i = 0; _i < %s.length; _i++) $unmount(%s[_i]); %s = []; let _r: any = (%s); const _ns = toNodes(_r); %s",
+								nsVar, nsVar, nsVar, tagExpr, tagExpr, exactPmExpr, pmExpr, nsVar, expr, nsVar, nsVar, nsVar, expr, mountStmt,
+							)
+							c.emitBitWatch(attrDeps, fnBody, walks)
+							dispStmt := fmt.Sprintf("for (let _i = 0; _i < %s.length; _i++) $unmount(%s[_i]); %s = [];", nsVar, nsVar, nsVar)
+							if c.isSub {
+								c.use("onCleanup")
+								*walks = append(*walks, fmt.Sprintf("onCleanup(() => { %s });", dispStmt))
+							} else {
+								c.bit.disposes = append(c.bit.disposes, dispStmt)
+							}
+						} else {
+							c.markFrame()
+							c.use("$w")
+							c.use("untrack")
+							c.use("$unmount")
+							var depReads []string
+							for _, d := range attrDeps {
+								if slot, ok := c.signals[d]; ok && strings.HasPrefix(slot, "#") {
+									c.use("$g")
+									depReads = append(depReads, fmt.Sprintf("$g($, %s);", slot[1:]))
+								}
+							}
+							*walks = append(*walks, fmt.Sprintf(
+								"let %s: Node[] = []; let %s_n = false; $w($, () => { %s untrack(() => { const _last: any = %s.length > 0 ? %s[%s.length - 1] : null; if (_last && typeof _last.$u === 'function') { const _pm = %s; if (_pm) _last.$u(_pm); return; } if (%s_n) return; if (_last && typeof _last.__nnUpdateProps === 'function') { const _desc: any = (%s); _last.__nnUpdateProps(_desc && _desc.$$nn ? _desc.props : {}); return; } for (let _i = 0; _i < %s.length; _i++) $unmount(%s[_i]); %s = []; let _r: any = (%s); const _ns = toNodes(_r); %s }); }); $.c.push(() => { for (let _i = 0; _i < %s.length; _i++) $unmount(%s[_i]); });",
+								nsVar, nsVar, strings.Join(depReads, " "), nsVar, nsVar, nsVar, pmExpr, nsVar, expr, nsVar, nsVar, nsVar, expr, mountStmt, nsVar, nsVar,
+							))
+						}
 					} else {
 						c.use("toNodes")
 						rVar := c.nextVar("r")
@@ -623,8 +726,36 @@ func (c *lowerContext) buildTemplate(n *jsxNode, htmlBuf *strings.Builder, elVar
 		}
 	}
 
+	if formCellVar != "" {
+		*walks = append(*walks, "$formCtx._cellStack.pop();")
+	}
+
 	// Emit dynamic attributes, events, refs, and spreads for this element.
 	for _, a := range dynAttrs {
+		if formCellVar != "" && a.name == "action" {
+			c.use("$formAct")
+			rewritten := c.rewriteExpr(a.expr)
+			applyAct := fmt.Sprintf("$formAct(%s, %s, %s);", elVar, rewritten, formCellVar)
+			deps := c.collectDeps(a.expr)
+			if len(deps) > 0 {
+				hasTree, boxDeps := c.hasTreeDeps(deps)
+				if c.isBitMode() && hasTree {
+					c.emitBitWatch(deps, applyAct, walks)
+				} else if hasTree && len(boxDeps) == 0 {
+					c.markFrame()
+					c.use("$w")
+					*walks = append(*walks, fmt.Sprintf("$w($, () => { %s });", applyAct))
+				} else {
+					*walks = append(*walks, applyAct)
+				}
+			} else if pm := c.propMaskForExpr(a.expr); !c.isSub && pm > 0 {
+				*walks = append(*walks, applyAct)
+				c.propUpdates = append(c.propUpdates, bitUpdate{mask: pm, body: applyAct})
+			} else {
+				*walks = append(*walks, applyAct)
+			}
+			continue
+		}
 		c.emitDynamicAttr(elVar, n.tag, n.attrs, a, walks)
 	}
 	_ = isRoot
@@ -687,6 +818,10 @@ func (c *lowerContext) emitCoalescedTextBinding(targetLHS string, run []*jsxNode
 	tmpl.WriteByte('`')
 	assign := fmt.Sprintf("%s = %s;", targetLHS, tmpl.String())
 	hasTree, boxDeps := c.hasTreeDeps(deps)
+	if c.isBitMode() && hasTree {
+		c.emitBitWatch(deps, assign, walks)
+		return
+	}
 	if hasTree && len(boxDeps) == 0 {
 		c.markFrame()
 		c.use("$w")
@@ -727,8 +862,14 @@ func (c *lowerContext) emitDynamicChild(targetVar, rawExpr string, walks *[]stri
 		// If the parent passed a static literal, `$w` detects 0 deps and drops itself immediately.
 		if c.isBorrowedPropExpr(rawExpr) {
 			c.use("insert")
-			c.use("$w")
 			insVar := c.nextVar("ins")
+			if pm := c.propMaskForExpr(rawExpr); !c.isSub && pm > 0 {
+				uVar := c.nextVar("u")
+				*walks = append(*walks, fmt.Sprintf("const %s: Node[] = []; const %s = (): void => { insert(%s, (%s), %s, %d); }; %s();", insVar, uVar, targetVar, rewritten, insVar, anchorMode, uVar))
+				c.propUpdates = append(c.propUpdates, bitUpdate{mask: pm, fn: uVar})
+				return
+			}
+			c.use("$w")
 			*walks = append(*walks, fmt.Sprintf("const %s: Node[] = []; $w(null, () => { insert(%s, (%s), %s, %d); });", insVar, targetVar, rewritten, insVar, anchorMode))
 			return
 		}
@@ -760,6 +901,10 @@ func (c *lowerContext) emitDynamicChild(targetVar, rawExpr string, walks *[]stri
 	insVar := c.nextVar("ins")
 	*walks = append(*walks, fmt.Sprintf("const %s: Node[] = [];", insVar))
 	hasTree, boxDeps := c.hasTreeDeps(deps)
+	if c.isBitMode() && hasTree {
+		c.emitBitWatch(deps, fmt.Sprintf("insert(%s, (%s), %s, %d);", targetVar, rewritten, insVar, anchorMode), walks)
+		return
+	}
 	if hasTree && len(boxDeps) == 0 {
 		c.markFrame()
 		c.use("$w")
@@ -804,8 +949,84 @@ func (c *lowerContext) emitDynamicAttr(elVar, tag string, attrs []jsxAttr, a jsx
 		return
 	}
 	if a.name == "ref" {
+		raw := strings.TrimSpace(a.expr)
+		if c.isBitMode() && !c.isSub && c.refs[raw] {
+			// Zero-overhead fast path for top-level local `useRef` objects:
+			// 1 property write on mount, 1 null write on component dispose.
+			*walks = append(*walks, fmt.Sprintf("%s.current = %s;", raw, elVar))
+			c.bit.refDisposes = append(c.bit.refDisposes, fmt.Sprintf("%s.current = null;", raw))
+			return
+		}
+		c.use("$ref")
 		rewritten := c.rewriteExpr(a.expr)
-		*walks = append(*walks, fmt.Sprintf("{ const _ref: any = (%s); if (typeof _ref === 'function') _ref(%s); else if (_ref) _ref.current = %s; }", rewritten, elVar, elVar))
+		deps := c.collectDeps(a.expr)
+		pm := c.propMaskForExpr(a.expr)
+		applyRef := fmt.Sprintf("$ref(%s, %s);", elVar, rewritten)
+		// If this is a reactive inline callback ref (arrow or function expr) that reads
+		// reactive state/props/memos, snapshot those values via an IIFE parameter list so
+		// React 19's returned ref cleanup function always sees the OLD render's values.
+		if (len(deps) > 0 || pm > 0) && (strings.Contains(raw, "=>") || strings.HasPrefix(raw, "function")) {
+			var snapNames []string
+			seenSnap := map[string]bool{}
+			for _, d := range deps {
+				if isValidIdent(d) && d != c.propName && !seenSnap[d] {
+					seenSnap[d] = true
+					snapNames = append(snapNames, d)
+				}
+			}
+			if len(c.propsMap) > 0 {
+				propSym := make(map[string]string, len(c.propsMap))
+				for pn := range c.propsMap {
+					if isValidIdent(pn) && pn != "children" {
+						propSym[pn] = "prop"
+					}
+				}
+				for _, pn := range tsshim.CollectExprDeps(raw, propSym, nil) {
+					if !seenSnap[pn] {
+						seenSnap[pn] = true
+						snapNames = append(snapNames, pn)
+					}
+				}
+			}
+			sort.Strings(snapNames)
+			if len(snapNames) > 0 {
+				var params, args []string
+				for _, sn := range snapNames {
+					params = append(params, sn+": any")
+					args = append(args, c.rewriteExpr(sn))
+				}
+				applyRef = fmt.Sprintf("((%s) => { $ref(%s, %s); })(%s);", strings.Join(params, ", "), elVar, raw, strings.Join(args, ", "))
+			}
+		}
+		if len(deps) > 0 {
+			hasTree, boxDeps := c.hasTreeDeps(deps)
+			if c.isBitMode() && hasTree {
+				c.emitBitWatch(deps, applyRef, walks)
+			} else if hasTree && len(boxDeps) == 0 {
+				c.markFrame()
+				c.use("$w")
+				*walks = append(*walks, fmt.Sprintf("$w($, () => { %s });", applyRef))
+			} else {
+				uVar := c.nextVar("u")
+				*walks = append(*walks, fmt.Sprintf("const %s = () => { %s };", uVar, applyRef))
+				for _, d := range boxDeps {
+					*walks = append(*walks, fmt.Sprintf("%s.s.add(%s);", d, uVar))
+				}
+				if hasTree {
+					c.markFrame()
+					c.use("$w")
+					*walks = append(*walks, fmt.Sprintf("$w($, %s);", uVar))
+				} else {
+					*walks = append(*walks, fmt.Sprintf("%s();", uVar))
+				}
+			}
+		} else if !c.isSub && pm > 0 {
+			uVar := c.nextVar("u")
+			*walks = append(*walks, fmt.Sprintf("const %s = (): void => { %s }; %s();", uVar, applyRef, uVar))
+			c.propUpdates = append(c.propUpdates, bitUpdate{mask: pm, fn: uVar})
+		} else {
+			*walks = append(*walks, applyRef)
+		}
 		return
 	}
 	if a.name == "dangerouslySetInnerHTML" {
@@ -827,13 +1048,57 @@ func (c *lowerContext) emitDynamicAttr(elVar, tag string, attrs []jsxAttr, a jsx
 			ev = "dblclick"
 		}
 		rewrittenEv := c.rewriteExpr(a.expr)
+		evDeps := c.collectDeps(a.expr)
+		evPM := c.propMaskForExpr(a.expr)
+		isReactiveEvRef := !isStaticInlineHandler(a) && (len(evDeps) > 0 || evPM > 0)
 		if capture {
-			*walks = append(*walks, fmt.Sprintf("%s.addEventListener(%q, %s, true);", elVar, ev, rewrittenEv))
+			if isReactiveEvRef {
+				*walks = append(*walks, fmt.Sprintf("%s.addEventListener(%q, (_e: any) => { const _fn: any = (%s); if (typeof _fn === 'function') return _fn(_e); }, true);", elVar, ev, rewrittenEv))
+			} else {
+				*walks = append(*walks, fmt.Sprintf("%s.addEventListener(%q, %s, true);", elVar, ev, rewrittenEv))
+			}
 		} else if isDelegatedEvent(ev) {
 			// Single-handler root event delegation: store directly on DOM node as `el.$$<ev>`.
-			*walks = append(*walks, fmt.Sprintf("%s.$$%s = %s;", elVar, ev, rewrittenEv))
+			if isReactiveEvRef {
+				setEv := fmt.Sprintf("%s.$$%s = %s;", elVar, ev, rewrittenEv)
+				if len(evDeps) > 0 {
+					hasTree, boxDeps := c.hasTreeDeps(evDeps)
+					if c.isBitMode() && hasTree {
+						c.emitBitWatch(evDeps, setEv, walks)
+					} else if hasTree && len(boxDeps) == 0 {
+						c.markFrame()
+						c.use("$w")
+						*walks = append(*walks, fmt.Sprintf("$w($, () => { %s });", setEv))
+					} else {
+						uVar := c.nextVar("u")
+						*walks = append(*walks, fmt.Sprintf("const %s = () => { %s };", uVar, setEv))
+						for _, d := range boxDeps {
+							*walks = append(*walks, fmt.Sprintf("%s.s.add(%s);", d, uVar))
+						}
+						if hasTree {
+							c.markFrame()
+							c.use("$w")
+							*walks = append(*walks, fmt.Sprintf("$w($, %s);", uVar))
+						} else {
+							*walks = append(*walks, fmt.Sprintf("%s();", uVar))
+						}
+					}
+				} else if !c.isSub && evPM > 0 {
+					uVar := c.nextVar("u")
+					*walks = append(*walks, fmt.Sprintf("const %s = (): void => { %s }; %s();", uVar, setEv, uVar))
+					c.propUpdates = append(c.propUpdates, bitUpdate{mask: evPM, fn: uVar})
+				} else {
+					*walks = append(*walks, setEv)
+				}
+			} else {
+				*walks = append(*walks, fmt.Sprintf("%s.$$%s = %s;", elVar, ev, rewrittenEv))
+			}
 		} else {
-			*walks = append(*walks, fmt.Sprintf("%s.addEventListener(%q, %s);", elVar, ev, rewrittenEv))
+			if isReactiveEvRef {
+				*walks = append(*walks, fmt.Sprintf("%s.addEventListener(%q, (_e: any) => { const _fn: any = (%s); if (typeof _fn === 'function') return _fn(_e); });", elVar, ev, rewrittenEv))
+			} else {
+				*walks = append(*walks, fmt.Sprintf("%s.addEventListener(%q, %s);", elVar, ev, rewrittenEv))
+			}
 		}
 		return
 	}
@@ -846,7 +1111,9 @@ func (c *lowerContext) emitDynamicAttr(elVar, tag string, attrs []jsxAttr, a jsx
 		)
 		if len(deps) > 0 {
 			hasTree, boxDeps := c.hasTreeDeps(deps)
-			if hasTree && len(boxDeps) == 0 {
+			if c.isBitMode() && hasTree {
+				c.emitBitWatch(deps, applyStyle, walks)
+			} else if hasTree && len(boxDeps) == 0 {
 				c.markFrame()
 				c.use("$w")
 				*walks = append(*walks, fmt.Sprintf("$w($, () => %s);", applyStyle))
@@ -864,6 +1131,10 @@ func (c *lowerContext) emitDynamicAttr(elVar, tag string, attrs []jsxAttr, a jsx
 					*walks = append(*walks, fmt.Sprintf("%s();", uVar))
 				}
 			}
+		} else if pm := c.propMaskForExpr(a.expr); !c.isSub && pm > 0 {
+			uVar := c.nextVar("u")
+			*walks = append(*walks, fmt.Sprintf("const %s = (): void => %s; %s();", uVar, applyStyle, uVar))
+			c.propUpdates = append(c.propUpdates, bitUpdate{mask: pm, fn: uVar})
 		} else {
 			*walks = append(*walks, applyStyle)
 		}
@@ -872,15 +1143,18 @@ func (c *lowerContext) emitDynamicAttr(elVar, tag string, attrs []jsxAttr, a jsx
 	rewritten := c.rewriteExpr(a.expr)
 	deps := c.collectDeps(a.expr)
 	if isDOMProp(a.name) {
+		propAssign := fmt.Sprintf("%s.%s = (%s) ?? '';", elVar, a.name, rewritten)
 		if len(deps) > 0 {
 			hasTree, boxDeps := c.hasTreeDeps(deps)
-			if hasTree && len(boxDeps) == 0 {
+			if c.isBitMode() && hasTree {
+				c.emitBitWatch(deps, propAssign, walks)
+			} else if hasTree && len(boxDeps) == 0 {
 				c.markFrame()
 				c.use("$w")
-				*walks = append(*walks, fmt.Sprintf("$w($, () => { %s.%s = (%s) ?? ''; });", elVar, a.name, rewritten))
+				*walks = append(*walks, fmt.Sprintf("$w($, () => { %s });", propAssign))
 			} else {
 				uVar := c.nextVar("u")
-				*walks = append(*walks, fmt.Sprintf("const %s = () => { %s.%s = (%s) ?? ''; };", uVar, elVar, a.name, rewritten))
+				*walks = append(*walks, fmt.Sprintf("const %s = () => { %s };", uVar, propAssign))
 				for _, d := range boxDeps {
 					*walks = append(*walks, fmt.Sprintf("%s.s.add(%s);", d, uVar))
 				}
@@ -892,21 +1166,28 @@ func (c *lowerContext) emitDynamicAttr(elVar, tag string, attrs []jsxAttr, a jsx
 					*walks = append(*walks, fmt.Sprintf("%s();", uVar))
 				}
 			}
+		} else if pm := c.propMaskForExpr(a.expr); !c.isSub && pm > 0 {
+			uVar := c.nextVar("u")
+			*walks = append(*walks, fmt.Sprintf("const %s = (): void => { %s }; %s();", uVar, propAssign, uVar))
+			c.propUpdates = append(c.propUpdates, bitUpdate{mask: pm, fn: uVar})
 		} else {
-			*walks = append(*walks, fmt.Sprintf("%s.%s = (%s) ?? '';", elVar, a.name, rewritten))
+			*walks = append(*walks, propAssign)
 		}
 		return
 	}
 	attrName := htmlAttrName(a.name)
+	attrBody := fmt.Sprintf("const _v: any = (%s); if (_v == null || _v === false) %s.removeAttribute(%q); else %s.setAttribute(%q, _v === true ? '' : String(_v));", rewritten, elVar, attrName, elVar, attrName)
 	if len(deps) > 0 {
 		hasTree, boxDeps := c.hasTreeDeps(deps)
-		if hasTree && len(boxDeps) == 0 {
+		if c.isBitMode() && hasTree {
+			c.emitBitWatch(deps, attrBody, walks)
+		} else if hasTree && len(boxDeps) == 0 {
 			c.markFrame()
 			c.use("$w")
-			*walks = append(*walks, fmt.Sprintf("$w($, () => { const _v: any = (%s); if (_v == null || _v === false) %s.removeAttribute(%q); else %s.setAttribute(%q, _v === true ? '' : String(_v)); });", rewritten, elVar, attrName, elVar, attrName))
+			*walks = append(*walks, fmt.Sprintf("$w($, () => { %s });", attrBody))
 		} else {
 			uVar := c.nextVar("u")
-			*walks = append(*walks, fmt.Sprintf("const %s = () => { const _v: any = (%s); if (_v == null || _v === false) %s.removeAttribute(%q); else %s.setAttribute(%q, _v === true ? '' : String(_v)); };", uVar, rewritten, elVar, attrName, elVar, attrName))
+			*walks = append(*walks, fmt.Sprintf("const %s = () => { %s };", uVar, attrBody))
 			for _, d := range boxDeps {
 				*walks = append(*walks, fmt.Sprintf("%s.s.add(%s);", d, uVar))
 			}
@@ -918,8 +1199,12 @@ func (c *lowerContext) emitDynamicAttr(elVar, tag string, attrs []jsxAttr, a jsx
 				*walks = append(*walks, fmt.Sprintf("%s();", uVar))
 			}
 		}
+	} else if pm := c.propMaskForExpr(a.expr); !c.isSub && pm > 0 {
+		uVar := c.nextVar("u")
+		*walks = append(*walks, fmt.Sprintf("const %s = (): void => { %s }; %s();", uVar, attrBody, uVar))
+		c.propUpdates = append(c.propUpdates, bitUpdate{mask: pm, fn: uVar})
 	} else {
-		*walks = append(*walks, fmt.Sprintf("{ const _v: any = (%s); if (_v == null || _v === false) %s.removeAttribute(%q); else %s.setAttribute(%q, _v === true ? '' : String(_v)); }", rewritten, elVar, attrName, elVar, attrName))
+		*walks = append(*walks, fmt.Sprintf("{ %s }", attrBody))
 	}
 }
 
@@ -982,49 +1267,68 @@ func (c *lowerContext) tryLowerMap(anchorVar, expr string, anchorMode int) (stri
 	entriesVar := c.nextVar("e")
 
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("let %s: any[] = [];\n", entriesVar))
+	b.WriteString(fmt.Sprintf("let %s: any[] = []; const %s_pm = new Map<any, any>(); const %s_sn = new Set<any>();\n", entriesVar, uVar, uVar))
 	b.WriteString(fmt.Sprintf("const _mk%s = (_raw: any, _j: number): any => { const %s: { v: any; s: Set<() => void> } = { v: _raw, s: new Set() }; const %s: { v: number; s: Set<() => void> } = { v: _j, s: new Set() }; const _key = (%s); %s; let _rn: any = %s; while (_rn && _rn.$$nn) _rn = _rn.__nnRender(); return { k: _key, n: _rn, it: %s, ix: %s }; };\n",
 		uVar, itemName, idxName, keyOnRaw, strings.Join(sub.bindings, " "), itemRoot, itemName, idxName))
-	b.WriteString(fmt.Sprintf("const %s = (): void => {\n", uVar))
+	b.WriteString(fmt.Sprintf("const %s = (_cm?: number): void => {\n", uVar))
+	c.use("$unmount")
 	b.WriteString(fmt.Sprintf("  const _list: any[] = (%s) || [];\n", arrRewritten))
 	if anchorMode == anchorContainerSole {
-		b.WriteString(fmt.Sprintf("  if (_list.length === 0) { for (let _k = 0; _k < %s.length; _k++) { if (%s[_k].n.__nnDispose) %s[_k].n.__nnDispose(); } if (%s.length > 0) %s.textContent = ''; %s = []; return; }\n", entriesVar, entriesVar, entriesVar, entriesVar, anchorVar, entriesVar))
+		b.WriteString(fmt.Sprintf("  if (_list.length === 0) { for (let _k = 0; _k < %s.length; _k++) $unmount(%s[_k].n); if (%s.length > 0) %s.textContent = ''; %s = []; return; }\n", entriesVar, entriesVar, entriesVar, anchorVar, entriesVar))
 	}
-	b.WriteString(fmt.Sprintf("  const _prev = new Map<any, any>();\n  for (let _k = 0; _k < %s.length; _k++) _prev.set(%s[_k].k, %s[_k]);\n", entriesVar, entriesVar, entriesVar))
-	b.WriteString("  const _next: any[] = new Array(_list.length); const _seen = new Set<any>(); const _dirty = new Set<() => void>(); let _reused = 0;\n")
+	b.WriteString(fmt.Sprintf("  %s_pm.clear(); %s_sn.clear();\n  for (let _k = 0; _k < %s.length; _k++) %s_pm.set(%s[_k].k, %s[_k]);\n", uVar, uVar, entriesVar, uVar, entriesVar, entriesVar))
+	b.WriteString("  const _next: any[] = new Array(_list.length); let _dirty: Set<() => void> | null = null; let _reused = 0;\n")
 	b.WriteString("  for (let _j = 0; _j < _list.length; _j++) {\n")
 	b.WriteString("    const _raw = _list[_j];\n")
-	b.WriteString(fmt.Sprintf("    const _key = (%s); _seen.add(_key);\n", keyOnRaw))
-	b.WriteString("    let _en = _prev.get(_key);\n")
-	b.WriteString("    if (_en) { _reused++; if (!Object.is(_en.it.v, _raw)) { _en.it.v = _raw; for (const _f of _en.it.s) _dirty.add(_f); } if (_en.ix.v !== _j) { _en.ix.v = _j; for (const _f of _en.ix.s) _dirty.add(_f); } }\n")
+	b.WriteString(fmt.Sprintf("    const _key = (%s); %s_sn.add(_key);\n", keyOnRaw, uVar))
+	b.WriteString(fmt.Sprintf("    let _en = %s_pm.get(_key);\n", uVar))
+	b.WriteString("    if (_en) { _reused++; if (!Object.is(_en.it.v, _raw)) { _en.it.v = _raw; if (_en.it.s.size > 0) { if (!_dirty) _dirty = new Set(); for (const _f of _en.it.s) _dirty.add(_f); } } if (_en.ix.v !== _j) { _en.ix.v = _j; if (_en.ix.s.size > 0) { if (!_dirty) _dirty = new Set(); for (const _f of _en.ix.s) _dirty.add(_f); } } }\n")
 	b.WriteString(fmt.Sprintf("    else { _en = _mk%s(_raw, _j); }\n", uVar))
 	b.WriteString("    _next[_j] = _en;\n  }\n")
-	b.WriteString("  if (_dirty.size > 0) { for (const _f of _dirty) _f(); }\n")
+	b.WriteString("  if (_dirty) { for (const _f of _dirty) _f(); }\n")
 	if anchorMode == anchorContainerSole {
-		b.WriteString(fmt.Sprintf("  if (_reused === 0 && _next.length <= 8192) { for (let _k = 0; _k < %s.length; _k++) { if (%s[_k].n.__nnDispose) %s[_k].n.__nnDispose(); } %s.replaceChildren(..._next.map((_x: any) => _x.n)); %s = _next; return; }\n", entriesVar, entriesVar, entriesVar, anchorVar, entriesVar))
+		b.WriteString(fmt.Sprintf("  if (_reused === 0 && _next.length <= 8192) { for (let _k = 0; _k < %s.length; _k++) $unmount(%s[_k].n); %s.replaceChildren(..._next.map((_x: any) => _x.n)); %s = _next; %s_pm.clear(); %s_sn.clear(); return; }\n", entriesVar, entriesVar, anchorVar, entriesVar, uVar, uVar))
 	} else if anchorMode == anchorContainerEnd {
-		b.WriteString(fmt.Sprintf("  if (%s.length === 0 && _next.length > 0 && _next.length <= 8192) { %s.append(..._next.map((_x: any) => _x.n)); %s = _next; return; }\n", entriesVar, anchorVar, entriesVar))
+		b.WriteString(fmt.Sprintf("  if (%s.length === 0 && _next.length > 0 && _next.length <= 8192) { %s.append(..._next.map((_x: any) => _x.n)); %s = _next; %s_pm.clear(); %s_sn.clear(); return; }\n", entriesVar, anchorVar, entriesVar, uVar, uVar))
 	} else {
-		b.WriteString(fmt.Sprintf("  if (%s.length === 0 && _next.length > 0 && _next.length <= 8192 && %s.parentNode) { %s.before(..._next.map((_x: any) => _x.n)); %s = _next; return; }\n", entriesVar, anchorVar, anchorVar, entriesVar))
+		b.WriteString(fmt.Sprintf("  if (%s.length === 0 && _next.length > 0 && _next.length <= 8192 && %s.parentNode) { %s.before(..._next.map((_x: any) => _x.n)); %s = _next; %s_pm.clear(); %s_sn.clear(); return; }\n", entriesVar, anchorVar, anchorVar, entriesVar, uVar, uVar))
 	}
-	b.WriteString(fmt.Sprintf("  for (let _k = 0; _k < %s.length; _k++) if (!_seen.has(%s[_k].k)) { if (%s[_k].n.__nnDispose) %s[_k].n.__nnDispose(); %s[_k].n.remove(); }\n", entriesVar, entriesVar, entriesVar, entriesVar, entriesVar))
+	b.WriteString(fmt.Sprintf("  for (let _k = 0; _k < %s.length; _k++) if (!%s_sn.has(%s[_k].k)) $unmount(%s[_k].n);\n", entriesVar, uVar, entriesVar, entriesVar))
 	if anchorMode == anchorContainerSole || anchorMode == anchorContainerEnd {
 		b.WriteString(fmt.Sprintf("  let _ref: any = null; const _p = %s;\n", anchorVar))
 	} else {
 		b.WriteString(fmt.Sprintf("  let _ref: any = %s; const _p = %s.parentNode;\n", anchorVar, anchorVar))
 	}
-	b.WriteString("  if (_p) for (let _k = _next.length - 1; _k >= 0; _k--) { if (_next[_k].n.nextSibling !== _ref) _p.insertBefore(_next[_k].n, _ref); _ref = _next[_k].n; }\n")
-	b.WriteString(fmt.Sprintf("  %s = _next;\n};\n", entriesVar))
+	b.WriteString("  if (_p) for (let _k = _next.length - 1; _k >= 0; _k--) { if (_next[_k].n.parentNode !== _p || _next[_k].n.nextSibling !== _ref) _p.insertBefore(_next[_k].n, _ref); _ref = _next[_k].n; }\n")
+	b.WriteString(fmt.Sprintf("  %s_pm.clear(); %s_sn.clear(); %s = _next;\n};\n", uVar, uVar, entriesVar))
 	hasTree, boxDeps := c.hasTreeDeps(deps)
 	for _, d := range boxDeps {
 		b.WriteString(fmt.Sprintf("%s.s.add(%s);\n", d, uVar))
 	}
-	if hasTree {
+	if c.isBitMode() && hasTree {
+		b.WriteString(fmt.Sprintf("%s();\n", uVar))
+		if !c.isSub {
+			c.use("$unmount")
+			c.bit.disposes = append(c.bit.disposes, fmt.Sprintf("for (let _k = 0; _k < %s.length; _k++) $unmount(%s[_k].n); %s = [];", entriesVar, entriesVar, entriesVar))
+		}
+		if mask := c.depsBitmask(deps); mask > 0 {
+			if c.isSub {
+				c.bit.hasDynSubs = true
+				c.use("onCleanup")
+				b.WriteString(fmt.Sprintf("const %s_e: [number, (_c?: number) => void] = [%d, %s]; _ds.push(%s_e); onCleanup(() => { const _di = _ds.indexOf(%s_e); if (_di >= 0) _ds.splice(_di, 1); });\n", uVar, mask, uVar, uVar, uVar))
+			} else {
+				c.bit.domUpdates = append(c.bit.domUpdates, bitUpdate{mask: mask, fn: uVar})
+			}
+		}
+	} else if hasTree {
 		c.markFrame()
 		c.use("$w")
 		b.WriteString(fmt.Sprintf("$w($, %s);", uVar))
 	} else {
 		b.WriteString(fmt.Sprintf("%s();", uVar))
+		if pm := c.propMaskForExpr(arrExpr); !c.isSub && pm > 0 {
+			c.propUpdates = append(c.propUpdates, bitUpdate{mask: pm, fn: uVar})
+		}
 	}
 	return b.String(), true
 }
@@ -1086,12 +1390,13 @@ func (c *lowerContext) emitInlineWhen(anchorVar, condExpr, thenSetup, thenRoot, 
 
 	c.use("untrack")
 	c.use("toNodes")
+	c.use("$unmount")
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("let %s: boolean | undefined; let %s: Node[] = [];\n", kVar, nVar))
-	b.WriteString(fmt.Sprintf("const %s = (): void => {\n", uVar))
+	b.WriteString(fmt.Sprintf("const %s = (_cm?: number): void => {\n", uVar))
 	b.WriteString(fmt.Sprintf("  const _next = Boolean(%s);\n", rewrittenCond))
 	b.WriteString(fmt.Sprintf("  if (_next === %s) return;\n", kVar))
-	b.WriteString(fmt.Sprintf("  for (let _i = 0; _i < %s.length; _i++) { const _o: any = %s[_i]; if (_o && _o.__nnDispose) _o.__nnDispose(); if (_o && _o.parentNode) _o.remove(); }\n  %s = [];\n", nVar, nVar, nVar))
+	b.WriteString(fmt.Sprintf("  for (let _i = 0; _i < %s.length; _i++) $unmount(%s[_i]);\n  %s = [];\n", nVar, nVar, nVar))
 	b.WriteString(fmt.Sprintf("  %s = _next;\n", kVar))
 	b.WriteString("  untrack(() => {\n")
 	b.WriteString("    let _raw: any = null;\n")
@@ -1110,33 +1415,55 @@ func (c *lowerContext) emitInlineWhen(anchorVar, condExpr, thenSetup, thenRoot, 
 	for _, d := range boxDeps {
 		b.WriteString(fmt.Sprintf("%s.s.add(%s);\n", d, uVar))
 	}
-	if hasTree {
+	if c.isBitMode() && hasTree {
+		b.WriteString(fmt.Sprintf("%s();\n", uVar))
+		if !c.isSub {
+			c.use("$unmount")
+			c.bit.disposes = append(c.bit.disposes, fmt.Sprintf("for (let _i = 0; _i < %s.length; _i++) $unmount(%s[_i]); %s = [];", nVar, nVar, nVar))
+		}
+		if mask := c.depsBitmask(deps); mask > 0 {
+			if c.isSub {
+				c.bit.hasDynSubs = true
+				c.use("onCleanup")
+				b.WriteString(fmt.Sprintf("const %s_e: [number, (_c?: number) => void] = [%d, %s]; _ds.push(%s_e); onCleanup(() => { const _di = _ds.indexOf(%s_e); if (_di >= 0) _ds.splice(_di, 1); });\n", uVar, mask, uVar, uVar, uVar))
+			} else {
+				c.bit.domUpdates = append(c.bit.domUpdates, bitUpdate{mask: mask, fn: uVar})
+			}
+		}
+	} else if hasTree {
 		c.markFrame()
 		c.use("$w")
 		b.WriteString(fmt.Sprintf("$w($, %s);\n", uVar))
 	} else {
 		b.WriteString(fmt.Sprintf("%s();", uVar))
+		if pm := c.propMaskForExpr(condExpr); !c.isSub && pm > 0 {
+			c.propUpdates = append(c.propUpdates, bitUpdate{mask: pm, fn: uVar})
+		}
 	}
 	return b.String()
 }
 
 func (c *lowerContext) childContext() *lowerContext {
 	return &lowerContext{
-		helpers:      c.helpers,
-		signals:      cloneMap(c.signals),
-		memos:        c.memos,
-		staticArrays: c.staticArrays,
-		propName:     c.propName,
-		propsMap:     c.propsMap,
-		propKeys:     c.propKeys,
-		localVars:    c.localVars,
-		nodeID:       c.nodeID,
-		tmplID:       c.tmplID,
-		isSub:        true,
-		file:         c.file,
-		diags:        c.diags,
-		usesFrame:    c.usesFrame,
-		propDecls:    c.propDecls,
+		helpers:       c.helpers,
+		signals:       cloneMap(c.signals),
+		memos:         c.memos,
+		refs:          c.refs,
+		staticArrays:  c.staticArrays,
+		propName:      c.propName,
+		propsMap:      c.propsMap,
+		propKeys:      c.propKeys,
+		propBits:      c.propBits,
+		propMemoMasks: c.propMemoMasks,
+		bit:           c.bit,
+		localVars:     c.localVars,
+		nodeID:        c.nodeID,
+		tmplID:        c.tmplID,
+		isSub:         true,
+		file:          c.file,
+		diags:         c.diags,
+		usesFrame:     c.usesFrame,
+		propDecls:     c.propDecls,
 	}
 }
 
@@ -1204,6 +1531,14 @@ func isVoidTag(tag string) bool {
 	return false
 }
 
+func isStaticInlineHandler(a jsxAttr) bool {
+	if !strings.HasPrefix(a.name, "on") {
+		return false
+	}
+	raw := strings.TrimSpace(a.expr)
+	return strings.Contains(raw, "=>") || strings.HasPrefix(raw, "function")
+}
+
 func isDelegatedEvent(ev string) bool {
 	switch ev {
 	case "click", "input", "keydown", "keyup", "change", "submit", "pointerdown", "pointerup":
@@ -1226,6 +1561,10 @@ func htmlAttrName(name string) string {
 		return "class"
 	case "htmlFor":
 		return "for"
+	case "defaultValue":
+		return "value"
+	case "defaultChecked":
+		return "checked"
 	}
 	return name
 }

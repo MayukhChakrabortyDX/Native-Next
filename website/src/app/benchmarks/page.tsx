@@ -4,8 +4,95 @@ import { CopyCommand } from "@/components/geist/CopyCommand";
 export const metadata: Metadata = {
   title: "Benchmarks — Native Next",
   description:
-    "Reproducible build and Chrome CDP client-side runtime benchmarks comparing next build / next start vs. ncc compile / ncc start across 4 open-source Next.js 16 + React 19 apps.",
+    "Reproducible 3-way React 19 All-20-Primitives Gauntlet (Classic React 19 vs. React Compiler vs. Native Next) plus Chrome CDP build & runtime benchmarks across 4 open-source Next.js 16 apps.",
 };
+
+interface GauntletPhase {
+  phase: string;
+  classic: string;
+  compiler: string;
+  ncc: string;
+  vsClassic: string;
+  vsCompiler: string;
+  worse?: boolean;
+}
+
+const GAUNTLET_PHASES: GauntletPhase[] = [
+  {
+    phase: "0. Initial Mount (~420 components)",
+    classic: "5.77 ms",
+    compiler: "5.62 ms",
+    ncc: "4.68 ms",
+    vsClassic: "1.23×",
+    vsCompiler: "1.20×",
+  },
+  {
+    phase: "1. Store + Telemetry Storm (500×)",
+    classic: "136.52 ms",
+    compiler: "57.63 ms",
+    ncc: "20.75 ms",
+    vsClassic: "6.58×",
+    vsCompiler: "2.78×",
+  },
+  {
+    phase: "2. Grid / Reducer / Imperative (150×)",
+    classic: "45.30 ms",
+    compiler: "35.78 ms",
+    ncc: "31.89 ms",
+    vsClassic: "1.42×",
+    vsCompiler: "1.12×",
+  },
+  {
+    phase: "3. Context + Insertion Cascade (150×)",
+    classic: "34.54 ms",
+    compiler: "11.83 ms",
+    ncc: "5.69 ms",
+    vsClassic: "6.07×",
+    vsCompiler: "2.08×",
+  },
+  {
+    phase: "4. Deferred + Transition + Optimistic (60×)",
+    classic: "13.69 ms",
+    compiler: "2.52 ms",
+    ncc: "1.13 ms",
+    vsClassic: "12.12×",
+    vsCompiler: "2.23×",
+  },
+  {
+    phase: "5. Form Actions + use(Ctx | Promise)",
+    classic: "6.32 ms",
+    compiler: "5.10 ms",
+    ncc: "1.75 ms",
+    vsClassic: "3.61×",
+    vsCompiler: "2.91×",
+  },
+  {
+    phase: "6. Full Unmount & Cleanup Audit",
+    classic: "0.62 ms",
+    compiler: "0.64 ms",
+    ncc: "0.93 ms",
+    vsClassic: "0.67×",
+    vsCompiler: "0.69×",
+    worse: true,
+  },
+];
+
+interface GauntletMemRow {
+  metric: string;
+  classic: string;
+  compiler: string;
+  ncc: string;
+  vsCompiler: string;
+}
+
+const GAUNTLET_MEMORY: GauntletMemRow[] = [
+  { metric: "Baseline Heap (pre-mount, forced GC)", classic: "0.95 MB", compiler: "0.95 MB", ncc: "0.58 MB", vsCompiler: "1.64× lower" },
+  { metric: "Mounted Retained Heap (forced GC)", classic: "1.71 MB", compiler: "1.76 MB", ncc: "1.28 MB", vsCompiler: "1.38× lower" },
+  { metric: "Peak Working Heap (under stress)", classic: "9.02 MB", compiler: "10.58 MB", ncc: "5.16 MB", vsCompiler: "2.05× lower" },
+  { metric: "Post-Unmount Retained Heap (forced GC)", classic: "2.04 MB", compiler: "1.98 MB", ncc: "1.14 MB", vsCompiler: "1.74× lower" },
+  { metric: "Post-Unmount Leak Delta (vs baseline)", classic: "+1.09 MB", compiler: "+1.03 MB", ncc: "+0.56 MB", vsCompiler: "1.84× lower" },
+  { metric: "Client JS Bundle (raw / gzip)", classic: "227.18 / 70.81 KB", compiler: "232.63 / 73.03 KB", ncc: "86.39 / 25.98 KB", vsCompiler: "-64.4% gz" },
+];
 
 interface BuildRow {
   repo: string;
@@ -163,17 +250,123 @@ export default function BenchmarksPage() {
     <div className="mx-auto max-w-4xl px-6 py-16">
       <h1 className="text-2xl font-semibold tracking-tight text-white">Benchmarks</h1>
       <p className="mt-2 max-w-2xl text-sm text-[#888]">
-        Standardised, reproducible comparison of <code className="font-mono text-[#ededed]">next build</code> /{" "}
-        <code className="font-mono text-[#ededed]">next start</code> vs.{" "}
-        <code className="font-mono text-[#ededed]">ncc compile</code> /{" "}
-        <code className="font-mono text-[#ededed]">ncc start</code> across 4 real open-source Next.js 16 + React 19
-        repositories — including areas where <code className="font-mono text-[#ededed]">ncc</code> is currently behind
-        baseline.
+        Standardised, reproducible benchmarks comparing{" "}
+        <code className="font-mono text-[#ededed]">Classic React 19</code>,{" "}
+        <code className="font-mono text-[#ededed]">React 19 + React Compiler</code>,{" "}
+        <code className="font-mono text-[#ededed]">Next.js 16</code>, and{" "}
+        <code className="font-mono text-[#ededed]">Native Next (ncc)</code> — including areas where{" "}
+        <code className="font-mono text-[#ededed]">ncc</code> is currently behind baseline.
       </p>
 
-      {/* 1. Build & Static Bundle */}
+      {/* 1. React 19 All-20-Primitives Adversarial Gauntlet */}
+      <section id="react19-gauntlet" className="mt-12 border-t border-[#1c1c1c] pt-10">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-medium text-white">
+              1. React 19 All-20-Primitives Adversarial Gauntlet (3-Way)
+            </h2>
+            <p className="mt-1 text-xs text-[#666]">
+              Identical un-memoized React 19 source (<code className="font-mono text-[#aaa]">benchmarks/react19-gauntlet/src/GauntletApp.tsx</code>, zero{" "}
+              <code className="font-mono">React.memo</code>) exercising all 19 React 19 hooks +{" "}
+              <code className="font-mono">use(Context | Promise)</code> across ~420 live components. Headless Chrome CDP, 1 warmup + median of 3 runs, <span className="text-emerald-400">7/7 exact 3-way parity</span>.
+            </p>
+          </div>
+          <a
+            href="https://github.com/MayukhChakrabortyDX/Native-Next/tree/main/benchmarks/react19-gauntlet"
+            target="_blank"
+            rel="noreferrer"
+            className="text-xs text-[#6b8eff] hover:text-white"
+          >
+            View source &amp; runner →
+          </a>
+        </div>
+
+        <div className="mt-5 grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-[#1c1c1c] bg-[#1c1c1c] sm:grid-cols-4">
+          {[
+            ["3.61×", "vs Classic React 19", "67.21 ms vs 242.79 ms"],
+            ["1.78×", "vs React Compiler", "67.21 ms vs 119.44 ms"],
+            ["2.05×", "Lower peak heap", "5.16 MB vs 10.58 MB RC"],
+            ["-64.4%", "Smaller gzip JS", "25.98 KB vs 73.03 KB RC"],
+          ].map(([stat, label, detail]) => (
+            <div key={label} className="bg-black p-4">
+              <div className="font-mono text-xl font-semibold tracking-tight text-white">{stat}</div>
+              <div className="mt-1 text-xs text-[#aaa]">{label}</div>
+              <div className="mt-0.5 font-mono text-[11px] text-[#666]">{detail}</div>
+            </div>
+          ))}
+        </div>
+
+        <div className="mt-5 overflow-x-auto rounded-lg border border-[#1c1c1c]">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-[#1c1c1c] bg-[#0a0a0a] text-[#666]">
+                <th className="px-3.5 py-2.5 font-medium">Stress Phase (V8 ScriptDuration)</th>
+                <th className="px-3 py-2.5 text-right font-medium">Classic React 19</th>
+                <th className="px-3 py-2.5 text-right font-medium">React Compiler</th>
+                <th className="px-3 py-2.5 text-right font-medium">Native Next (ncc)</th>
+                <th className="px-3 py-2.5 text-right font-medium">vs Classic</th>
+                <th className="px-3 py-2.5 text-right font-medium">vs R-Comp</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#1c1c1c]">
+              {GAUNTLET_PHASES.map((p) => (
+                <tr key={p.phase}>
+                  <td className="px-3.5 py-2.5 text-[#ededed]">{p.phase}</td>
+                  <td className="px-3 py-2.5 text-right font-mono text-[#888]">{p.classic}</td>
+                  <td className="px-3 py-2.5 text-right font-mono text-[#aaa]">{p.compiler}</td>
+                  <td className="px-3 py-2.5 text-right font-mono text-white">{p.ncc}</td>
+                  <td className={`px-3 py-2.5 text-right font-mono ${p.worse ? "text-amber-400" : "text-emerald-400"}`}>
+                    {p.vsClassic}
+                  </td>
+                  <td className={`px-3 py-2.5 text-right font-mono ${p.worse ? "text-amber-400" : "text-[#6b8eff]"}`}>
+                    {p.vsCompiler}
+                  </td>
+                </tr>
+              ))}
+              <tr className="bg-[#0a0a0a] font-medium">
+                <td className="px-3.5 py-2.5 text-white">TOTAL V8 SCRIPT DURATION (7/7 Parity)</td>
+                <td className="px-3 py-2.5 text-right font-mono text-[#888]">242.79 ms</td>
+                <td className="px-3 py-2.5 text-right font-mono text-[#aaa]">119.44 ms</td>
+                <td className="px-3 py-2.5 text-right font-mono text-white">67.21 ms</td>
+                <td className="px-3 py-2.5 text-right font-mono text-emerald-400">3.61×</td>
+                <td className="px-3 py-2.5 text-right font-mono text-[#6b8eff]">1.78×</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 className="mb-3 mt-6 text-xs font-medium text-[#aaa]">
+          Forced-GC Memory Profile &amp; Client Bundle (CDP <code className="font-mono">HeapProfiler.collectGarbage</code>)
+        </h3>
+        <div className="overflow-x-auto rounded-lg border border-[#1c1c1c]">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-[#1c1c1c] bg-[#0a0a0a] text-[#666]">
+                <th className="px-3.5 py-2.5 font-medium">Metric</th>
+                <th className="px-3 py-2.5 text-right font-medium">Classic React 19</th>
+                <th className="px-3 py-2.5 text-right font-medium">React Compiler</th>
+                <th className="px-3 py-2.5 text-right font-medium">Native Next (ncc)</th>
+                <th className="px-3 py-2.5 text-right font-medium">vs R-Comp</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#1c1c1c]">
+              {GAUNTLET_MEMORY.map((m) => (
+                <tr key={m.metric}>
+                  <td className="px-3.5 py-2.5 text-[#ededed]">{m.metric}</td>
+                  <td className="px-3 py-2.5 text-right font-mono text-[#888]">{m.classic}</td>
+                  <td className="px-3 py-2.5 text-right font-mono text-[#aaa]">{m.compiler}</td>
+                  <td className="px-3 py-2.5 text-right font-mono text-white">{m.ncc}</td>
+                  <td className="px-3 py-2.5 text-right font-mono text-emerald-400">{m.vsCompiler}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* 2. Build & Static Bundle */}
       <section className="mt-12 border-t border-[#1c1c1c] pt-10">
-        <h2 className="mb-1 text-sm font-medium text-white">1. Cold compilation &amp; static JS output</h2>
+        <h2 className="mb-1 text-sm font-medium text-white">2. Cold compilation &amp; static JS output (4 OSS Next.js 16 repos)</h2>
         <p className="mb-5 text-xs text-[#666]">
           Cold output dirs (<code className="font-mono">.next/</code> and <code className="font-mono">fast_build/</code>{" "}
           deleted before each run). JS measured recursively on static chunks (raw / gzip).
@@ -229,10 +422,10 @@ export default function BenchmarksPage() {
         </div>
       </section>
 
-      {/* 2. Client-side Chrome CDP runtime */}
+      {/* 3. Client-side Chrome CDP runtime */}
       <section className="mt-12 border-t border-[#1c1c1c] pt-10">
         <h2 className="mb-1 text-sm font-medium text-white">
-          2. Client-side runtime — arhamkhnz/next-shadcn-admin-dashboard (<code className="font-mono text-[#aaa]">/dashboard/default</code>)
+          3. Client-side runtime — arhamkhnz/next-shadcn-admin-dashboard (<code className="font-mono text-[#aaa]">/dashboard/default</code>)
         </h2>
         <p className="mb-5 text-xs text-[#666]">
           Headless Chrome CDP, median of 3 cold-cache navigations (+ 1 discarded warmup), viewport{" "}
@@ -284,9 +477,9 @@ export default function BenchmarksPage() {
         </div>
       </section>
 
-      {/* 3. Where we are currently behind baseline */}
+      {/* 4. Where we are currently behind baseline */}
       <section className="mt-12 border-t border-[#1c1c1c] pt-10">
-        <h2 className="mb-4 text-sm font-medium text-white">3. Where we are currently behind baseline</h2>
+        <h2 className="mb-4 text-sm font-medium text-white">4. Where we are currently behind baseline</h2>
         <div className="divide-y divide-[#1c1c1c] border-y border-[#1c1c1c]">
           {BEHIND_BASELINE.map(([title, desc]) => (
             <div key={title} className="grid grid-cols-1 gap-1 py-3 text-xs sm:grid-cols-[210px_1fr] sm:gap-4">
@@ -330,15 +523,16 @@ export default function BenchmarksPage() {
           <div>
             <h2 className="mb-3 text-sm font-medium text-white">How to replicate</h2>
             <div className="space-y-2.5">
-              <CopyCommand command="go build -o ncc.exe ./cmd/ncc" />
-              <CopyCommand command="node scripts/benchmark.mjs --setup" />
-              <CopyCommand command="node scripts/perf-benchmark.mjs" />
+              <CopyCommand command="go build -o ncc ./cmd/ncc" />
+              <CopyCommand command="cd benchmarks/react19-gauntlet && npm install && npm run bench" />
+              <CopyCommand command="node scripts/benchmark.mjs --setup && node scripts/perf-benchmark.mjs" />
             </div>
             <p className="mt-3 text-[11px] leading-relaxed text-[#666]">
-              All cloned test repositories live in the gitignored <code className="font-mono">tests/</code> directory.
-              Raw outputs are written to <code className="font-mono">BENCHMARKS.md</code>,{" "}
-              <code className="font-mono">benchmarks.json</code>, <code className="font-mono">PERF_BENCHMARKS.md</code>
-              , and <code className="font-mono">perf-benchmarks.json</code>.
+              The React 19 All-20-Primitives Gauntlet lives directly in{" "}
+              <code className="font-mono">benchmarks/react19-gauntlet/</code> and writes{" "}
+              <code className="font-mono">results.json</code>. The 4 open-source Next.js repos clone into gitignored{" "}
+              <code className="font-mono">tests/</code> and output <code className="font-mono">BENCHMARKS.md</code> &amp;{" "}
+              <code className="font-mono">PERF_BENCHMARKS.md</code>.
             </p>
           </div>
         </div>

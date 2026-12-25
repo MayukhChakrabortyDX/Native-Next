@@ -1105,19 +1105,31 @@ func ParseObjectBindingParams(paramsText string) (string, map[string]string, map
 	return "$p", propsMap, propKeys, ""
 }
 
+// ObjBinding describes a single destructured field in `const { key: local = def } = useContext(Ctx)`.
+type ObjBinding struct {
+	Key     string
+	Local   string
+	Default string
+}
+
 // HookCall describes a direct top-level React hook statement extracted from a component body AST.
 type HookCall struct {
-	Start          int      // byte offset within body
-	End            int      // byte offset within body
-	Hook           string   // e.g. "useState", "useEffect", ...
-	Bindings       []string // identifier(s) bound by `const x = ...` or `const [a, b] = ...`
-	Args           []string // raw AST source slices of each call argument
-	FirstArgIsFunc bool     // true if Args[0] is an ArrowFunction or FunctionExpression (e.g. lazy useState)
-	ArrowBody      string   // unwrapped body text if Args[0] is an arrow function
-	IsBlock        bool     // true if ArrowBody came from a Block `{ ... }`
-	DepText        string   // raw text of dependency array argument if present
-	DepNames       []string // exact identifier names referenced inside dependency array
-	HasDeps        bool     // true if an explicit dependency array argument was provided
+	Start          int          // byte offset within body
+	End            int          // byte offset within body
+	Hook           string       // e.g. "useState", "useEffect", ...
+	Bindings       []string     // identifier(s) bound by `const x = ...` or `const [a, b] = ...`
+	ObjBindings    []ObjBinding // destructured fields from `const { a, b: c = d } = ...`
+	ObjRest        string       // rest identifier from `const { a, ...rest } = ...`
+	Args           []string     // raw AST source slices of each call argument
+	FirstArgIsFunc bool         // true if Args[0] is an ArrowFunction or FunctionExpression (e.g. lazy useState)
+	ArrowBody      string       // unwrapped body text if Args[0] is an arrow/function expression
+	IsBlock        bool         // true if ArrowBody came from a Block `{ ... }`
+	HasReturn      bool         // true if the setup function may return a cleanup value
+	DepText        string       // raw text of dependency array argument if present
+	DepNames       []string     // exact identifier names referenced inside dependency array
+	DepExprs       []string     // exact raw expression slice of each element in the dependency array
+	HasDeps        bool         // true if an explicit dependency array argument was provided
+	HasDynamicDeps bool         // true if deps arg is a non-literal var or contains `...spread`
 }
 
 func extractHookName(callee *Node) string {
@@ -1139,7 +1151,7 @@ func extractHookName(callee *Node) string {
 
 func isSupportedHook(name string) bool {
 	switch name {
-	case "useState", "useReducer", "useId", "useContext", "useOptimistic", "useActionState", "useRef", "useMemo", "useCallback", "useEffect":
+	case "useState", "useReducer", "useId", "useContext", "useSyncExternalStore", "useTransition", "useDeferredValue", "useOptimistic", "useActionState", "useFormStatus", "useRef", "useMemo", "useCallback", "useEffect", "useLayoutEffect", "useInsertionEffect", "useEffectEvent", "useImperativeHandle", "useDebugValue":
 		return true
 	}
 	return false
@@ -1186,27 +1198,92 @@ func FindTopLevelHooks(body string) []HookCall {
 			}
 			ce := init.AsCallExpression()
 			hook := extractHookName(ce.Expression)
-			if !isSupportedHook(hook) || hook == "useEffect" {
+			if !isSupportedHook(hook) || hook == "useEffect" || hook == "useLayoutEffect" || hook == "useInsertionEffect" || hook == "useImperativeHandle" || hook == "useDebugValue" {
 				continue
 			}
 			var bindings []string
+			var objBindings []ObjBinding
+			objRest := ""
 			switch vd.Name().Kind {
 			case KindIdentifier:
 				bindings = []string{vd.Name().Text()}
 			case ast.KindArrayBindingPattern:
 				abp := vd.Name().AsBindingPattern()
 				if abp.Elements != nil {
-					for _, el := range abp.Elements.Nodes {
+					for idx, el := range abp.Elements.Nodes {
 						if el.Kind == ast.KindBindingElement {
 							be := el.AsBindingElement()
 							if be.Name() != nil && be.Name().Kind == KindIdentifier {
 								bindings = append(bindings, be.Name().Text())
+							} else if idx == 0 && hook == "useReducer" && be.Name() != nil && be.Name().Kind == ast.KindObjectBindingPattern {
+								bindings = append(bindings, "")
+								obp := be.Name().AsBindingPattern()
+								if obp.Elements != nil {
+									for _, oel := range obp.Elements.Nodes {
+										if oel.Kind != ast.KindBindingElement {
+											continue
+										}
+										obe := oel.AsBindingElement()
+										if obe.Name() == nil || obe.Name().Kind != KindIdentifier {
+											continue
+										}
+										if obe.DotDotDotToken != nil {
+											objRest = obe.Name().Text()
+											continue
+										}
+										local := obe.Name().Text()
+										key := local
+										if obe.PropertyName != nil {
+											key = obe.PropertyName.Text()
+										}
+										def := ""
+										if obe.Initializer != nil {
+											def = NodeText(sf, obe.Initializer)
+										}
+										objBindings = append(objBindings, ObjBinding{Key: key, Local: local, Default: def})
+									}
+								}
 							} else {
 								bindings = append(bindings, "")
 							}
 						} else {
 							bindings = append(bindings, "")
 						}
+					}
+				}
+			case ast.KindObjectBindingPattern:
+				if hook != "useContext" && hook != "useMemo" && hook != "useSyncExternalStore" && hook != "useFormStatus" {
+					continue
+				}
+				obp := vd.Name().AsBindingPattern()
+				if obp.Elements != nil {
+					invalid := false
+					for _, el := range obp.Elements.Nodes {
+						if el.Kind != ast.KindBindingElement {
+							continue
+						}
+						be := el.AsBindingElement()
+						if be.Name() == nil || be.Name().Kind != KindIdentifier {
+							invalid = true
+							break
+						}
+						if be.DotDotDotToken != nil {
+							objRest = be.Name().Text()
+							continue
+						}
+						local := be.Name().Text()
+						key := local
+						if be.PropertyName != nil {
+							key = be.PropertyName.Text()
+						}
+						def := ""
+						if be.Initializer != nil {
+							def = NodeText(sf, be.Initializer)
+						}
+						objBindings = append(objBindings, ObjBinding{Key: key, Local: local, Default: def})
+					}
+					if invalid || (len(objBindings) == 0 && objRest == "") {
+						continue
 					}
 				}
 			default:
@@ -1219,6 +1296,8 @@ func FindTopLevelHooks(body string) []HookCall {
 				continue
 			}
 			hc := buildHookCall(sf, s, e, hook, bindings, ce)
+			hc.ObjBindings = objBindings
+			hc.ObjRest = objRest
 			out = append(out, hc)
 
 		case KindExpressionStatement:
@@ -1227,7 +1306,8 @@ func FindTopLevelHooks(body string) []HookCall {
 				continue
 			}
 			ce := ex.AsCallExpression()
-			if extractHookName(ce.Expression) != "useEffect" {
+			hook := extractHookName(ce.Expression)
+			if hook != "useEffect" && hook != "useLayoutEffect" && hook != "useInsertionEffect" && hook != "useImperativeHandle" && hook != "useDebugValue" {
 				continue
 			}
 			s, e := NodeSpan(sf, stmt)
@@ -1236,7 +1316,7 @@ func FindTopLevelHooks(body string) []HookCall {
 			if s < 0 || e > len(body) || s >= e {
 				continue
 			}
-			hc := buildHookCall(sf, s, e, "useEffect", nil, ce)
+			hc := buildHookCall(sf, s, e, hook, nil, ce)
 			out = append(out, hc)
 		}
 	}
@@ -1254,44 +1334,205 @@ func buildHookCall(sf *SourceFile, start, end int, hook string, bindings []strin
 		for _, a := range ce.Arguments.Nodes {
 			hc.Args = append(hc.Args, NodeText(sf, a))
 		}
-		if len(ce.Arguments.Nodes) >= 1 {
-			first := UnwrapParens(ce.Arguments.Nodes[0])
+		fnIdx := 0
+		depIdx := 1
+		if hook == "useImperativeHandle" {
+			fnIdx = 1
+			depIdx = 2
+		}
+		if len(ce.Arguments.Nodes) > fnIdx {
+			first := UnwrapParens(ce.Arguments.Nodes[fnIdx])
 			if first.Kind == KindArrowFunction || first.Kind == KindFunctionExpression {
 				hc.FirstArgIsFunc = true
+			} else {
+				hc.HasReturn = true
 			}
+			var fnBody *Node
 			if first.Kind == KindArrowFunction {
-				af := first.AsArrowFunction()
-				if af.Body != nil {
-					if af.Body.Kind == ast.KindBlock {
-						hc.IsBlock = true
-						bs, be := NodeSpan(sf, af.Body)
-						src := sf.Text()
-						if bs >= 0 && be <= len(src) && be-bs >= 2 {
-							hc.ArrowBody = strings.TrimSpace(src[bs+1 : be-1])
-						}
-					} else {
-						hc.ArrowBody = NodeText(sf, af.Body)
+				fnBody = first.AsArrowFunction().Body
+			} else if first.Kind == KindFunctionExpression {
+				fnBody = first.AsFunctionExpression().Body
+			}
+			if fnBody != nil {
+				if fnBody.Kind == ast.KindBlock {
+					hc.IsBlock = true
+					bs, be := NodeSpan(sf, fnBody)
+					src := sf.Text()
+					if bs >= 0 && be <= len(src) && be-bs >= 2 {
+						hc.ArrowBody = strings.TrimSpace(src[bs+1 : be-1])
 					}
+					hc.HasReturn = blockHasDirectReturn(fnBody)
+				} else {
+					hc.ArrowBody = NodeText(sf, fnBody)
+					hc.HasReturn = true
 				}
 			}
 		}
-		if len(ce.Arguments.Nodes) >= 2 && ce.Arguments.Nodes[1].Kind == KindArrayLiteralExpression {
-			hc.HasDeps = true
-			hc.DepText = NodeText(sf, ce.Arguments.Nodes[1])
-			arr := ce.Arguments.Nodes[1].AsArrayLiteralExpression()
-			if arr.Elements != nil {
-				for _, el := range arr.Elements.Nodes {
-					ForEachNode(el, func(n *Node) bool {
-						if n.Kind == KindIdentifier {
-							hc.DepNames = append(hc.DepNames, n.Text())
+		if len(ce.Arguments.Nodes) > depIdx {
+			depNode := UnwrapParens(ce.Arguments.Nodes[depIdx])
+			if depNode.Kind == KindArrayLiteralExpression {
+				hc.HasDeps = true
+				hc.DepText = NodeText(sf, depNode)
+				arr := depNode.AsArrayLiteralExpression()
+				if arr.Elements != nil {
+					for _, el := range arr.Elements.Nodes {
+						if el.Kind == ast.KindSpreadElement {
+							hc.HasDynamicDeps = true
 						}
-						return true
-					})
+						hc.DepExprs = append(hc.DepExprs, NodeText(sf, el))
+						ForEachNode(el, func(n *Node) bool {
+							if n.Kind == KindIdentifier {
+								hc.DepNames = append(hc.DepNames, n.Text())
+							}
+							return true
+						})
+					}
 				}
+			} else if depNode.Kind != ast.KindUndefinedKeyword && NodeText(sf, depNode) != "undefined" {
+				hc.HasDeps = true
+				hc.HasDynamicDeps = true
+				hc.DepText = NodeText(sf, depNode)
 			}
 		}
 	}
 	return hc
+}
+
+func blockHasDirectReturn(block *Node) bool {
+	found := false
+	var walk func(n *Node)
+	walk = func(n *Node) {
+		if n == nil || found {
+			return
+		}
+		switch n.Kind {
+		case KindArrowFunction, KindFunctionExpression, KindFunctionDeclaration:
+			return
+		case KindReturnStatement:
+			if n.AsReturnStatement().Expression != nil {
+				found = true
+			}
+			return
+		}
+		n.ForEachChild(func(ch *Node) bool {
+			walk(ch)
+			return false
+		})
+	}
+	block.ForEachChild(func(ch *Node) bool {
+		walk(ch)
+		return false
+	})
+	return found
+}
+
+// SnapshotEffectCleanup inspects all direct ReturnStatements of a useEffect block body
+// and rewrites unshadowed reads of mutableVars inside the returned cleanup expression
+// to `_s_<name>`, returning the rewritten body and the sorted list of captured var names.
+func SnapshotEffectCleanup(effBody string, mutableVars map[string]bool) (string, []string) {
+	if len(mutableVars) == 0 || strings.TrimSpace(effBody) == "" {
+		return effBody, nil
+	}
+	const prefix = "function _(){"
+	wrapped := prefix + effBody + "}"
+	sf := Parse("__nn_eff.tsx", wrapped, ScriptKindTSX)
+	if sf == nil || sf.Statements == nil || len(sf.Statements.Nodes) == 0 {
+		return effBody, nil
+	}
+	fn := sf.Statements.Nodes[0]
+	if fn.Kind != KindFunctionDeclaration || fn.AsFunctionDeclaration().Body == nil {
+		return effBody, nil
+	}
+	var edits []TextEdit
+	capturedSet := map[string]bool{}
+
+	var walkCleanup func(n *Node, shadowed map[string]bool)
+	walkCleanup = func(n *Node, shadowed map[string]bool) {
+		if n == nil || ast.IsTypeNode(n) {
+			return
+		}
+		switch n.Kind {
+		case KindArrowFunction:
+			af := n.AsArrowFunction()
+			next := copyBoolMap(shadowed)
+			addParamsToScope(af.Parameters, next)
+			walkCleanup(af.Body, next)
+			return
+		case KindFunctionExpression:
+			fe := n.AsFunctionExpression()
+			next := copyBoolMap(shadowed)
+			addParamsToScope(fe.Parameters, next)
+			walkCleanup(fe.Body, next)
+			return
+		case KindPropertyAccess:
+			walkCleanup(n.AsPropertyAccessExpression().Expression, shadowed)
+			return
+		case KindPropertyAssignment:
+			walkCleanup(n.AsPropertyAssignment().Initializer, shadowed)
+			return
+		case KindShorthandProperty:
+			sp := n.AsShorthandPropertyAssignment()
+			if sp.Name() != nil {
+				name := sp.Name().Text()
+				if !shadowed[name] && mutableVars[name] {
+					capturedSet[name] = true
+					s, e := NodeSpan(sf, sp.Name())
+					edits = append(edits, TextEdit{Start: s, End: e, Text: name + ": _s_" + name})
+				}
+			}
+			return
+		case KindIdentifier:
+			name := n.Text()
+			if !shadowed[name] && mutableVars[name] {
+				capturedSet[name] = true
+				s, e := NodeSpan(sf, n)
+				edits = append(edits, TextEdit{Start: s, End: e, Text: "_s_" + name})
+			}
+			return
+		}
+		n.ForEachChild(func(ch *Node) bool {
+			walkCleanup(ch, shadowed)
+			return false
+		})
+	}
+
+	var findReturns func(n *Node)
+	findReturns = func(n *Node) {
+		if n == nil {
+			return
+		}
+		switch n.Kind {
+		case KindArrowFunction, KindFunctionExpression, KindFunctionDeclaration:
+			return
+		case KindReturnStatement:
+			if ret := n.AsReturnStatement(); ret.Expression != nil {
+				walkCleanup(ret.Expression, map[string]bool{})
+			}
+			return
+		}
+		n.ForEachChild(func(ch *Node) bool {
+			findReturns(ch)
+			return false
+		})
+	}
+	fn.AsFunctionDeclaration().Body.ForEachChild(func(ch *Node) bool {
+		findReturns(ch)
+		return false
+	})
+
+	if len(edits) == 0 {
+		return effBody, nil
+	}
+	res := ApplyEdits(wrapped, edits)
+	if len(res) >= len(prefix)+1 && strings.HasPrefix(res, prefix) && strings.HasSuffix(res, "}") {
+		effBody = res[len(prefix) : len(res)-1]
+	}
+	captured := make([]string, 0, len(capturedSet))
+	for k := range capturedSet {
+		captured = append(captured, k)
+	}
+	slices.Sort(captured)
+	return effBody, captured
 }
 
 // FindBodyReturn locates the last direct top-level ReturnStatement in a function body AST.
@@ -2089,15 +2330,25 @@ func IsPureAOTComponent(body string) bool {
 	}
 
 	builtInAOTHooks := map[string]bool{
-		"useState":       true,
-		"useReducer":     true,
-		"useEffect":      true,
-		"useMemo":        true,
-		"useCallback":    true,
-		"useRef":         true,
-		"useId":          true,
-		"useOptimistic":  true,
-		"useActionState": true,
+		"useState":            true,
+		"useReducer":          true,
+		"useEffect":           true,
+		"useLayoutEffect":     true,
+		"useInsertionEffect":  true,
+		"useEffectEvent":      true,
+		"useImperativeHandle": true,
+		"useDebugValue":       true,
+		"useMemo":             true,
+		"useCallback":         true,
+		"useRef":              true,
+		"useId":               true,
+		"useContext":           true,
+		"useSyncExternalStore": true,
+		"useTransition":        true,
+		"useDeferredValue":     true,
+		"useOptimistic":        true,
+		"useActionState":      true,
+		"useFormStatus":       true,
 	}
 
 	isHookName := func(name string) bool {

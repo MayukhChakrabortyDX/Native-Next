@@ -161,6 +161,271 @@ export function $d(frame) {
   delete $T[frame.id];
 }
 
+let _idSeq = 0;
+export function $id() {
+  return `_r_${(_idSeq++).toString(32)}_`;
+}
+
+export function $ref(el, r, val = el) {
+  if (!el) return;
+  const prev = el.__nnRef;
+  if (prev === r && (r == null || Object.is(el.__nnRefVal, val))) return;
+  if (typeof el.__nnRefClean === "function") {
+    const cl = el.__nnRefClean;
+    el.__nnRefClean = null;
+    try { cl(); } catch {}
+  } else if (typeof prev === "function") {
+    try { prev(null); } catch {}
+  } else if (prev && typeof prev === "object") {
+    prev.current = null;
+  }
+  el.__nnRef = r || null;
+  el.__nnRefVal = r ? val : undefined;
+  if (typeof r === "function") {
+    const clean = r(val);
+    if (typeof clean === "function") el.__nnRefClean = clean;
+  } else if (r && typeof r === "object") {
+    r.current = val;
+  }
+}
+
+function _runLayoutDisposesTree(node) {
+  if (!node || node.nodeType === 3) return;
+  if (typeof node.__nnLayoutDispose === "function") {
+    const fn = node.__nnLayoutDispose;
+    node.__nnLayoutDispose = null;
+    try { fn(); } catch {}
+  }
+  if (node.nodeType === 1 || node.nodeType === 11) {
+    let ch = node.firstChild;
+    while (ch) {
+      const next = ch.nextSibling;
+      _runLayoutDisposesTree(ch);
+      ch = next;
+    }
+  }
+}
+
+function _detachRefsTree(node) {
+  if (!node || node.nodeType === 3) return;
+  if (node.__nnRef || node.__nnRefClean) $ref(node, null);
+  if (node.nodeType === 1 || node.nodeType === 11) {
+    let ch = node.firstChild;
+    while (ch) {
+      const next = ch.nextSibling;
+      _detachRefsTree(ch);
+      ch = next;
+    }
+  }
+}
+
+function _disposeTree(node) {
+  if (!node || node.nodeType === 3) return;
+  if (typeof node.__nnDispose === "function") {
+    const fn = node.__nnDispose;
+    node.__nnDispose = null;
+    try { fn(); } catch {}
+  }
+  if (node.nodeType === 1 || node.nodeType === 11) {
+    let ch = node.firstChild;
+    while (ch) {
+      const next = ch.nextSibling;
+      _disposeTree(ch);
+      ch = next;
+    }
+  }
+}
+
+export function $unmount(node) {
+  if (!node) return;
+  if (node.nodeType !== 3) {
+    _runLayoutDisposesTree(node);
+    _detachRefsTree(node);
+    _disposeTree(node);
+  }
+  if (node.parentNode) node.remove();
+}
+
+export function $depsChanged(prev, next) {
+  if (!prev || !next || prev.length !== next.length) return true;
+  for (let i = 0; i < prev.length; i++) {
+    if (!Object.is(prev[i], next[i])) return true;
+  }
+  return false;
+}
+
+export function $cx(ctx, onChange) {
+  if (!ctx) return [undefined, null];
+  const stack = ctx._cellStack;
+  const cell = stack && stack.length > 0 ? stack[stack.length - 1] : null;
+  if (!cell) return [ctx._value, null];
+  cell.s.add(onChange);
+  return [cell.v, () => cell.s.delete(onChange)];
+}
+
+export function $ses(subscribe, getSnapshot, onChange) {
+  const v = typeof getSnapshot === "function" ? getSnapshot() : undefined;
+  const u = typeof subscribe === "function" ? subscribe(onChange) : null;
+  return [v, typeof u === "function" ? u : null];
+}
+
+let _trDepth = 0;
+const _trEnd = new Set();
+export function $trEnter() {
+  _trDepth++;
+}
+export function $trExit() {
+  if (_trDepth > 0 && --_trDepth === 0 && _trEnd.size > 0) {
+    const cbs = Array.from(_trEnd);
+    _trEnd.clear();
+    for (let i = 0; i < cbs.length; i++) {
+      try { cbs[i](); } catch {}
+    }
+  }
+}
+export function $onTrEnd(fn) {
+  if (_trDepth > 0 && typeof fn === "function") _trEnd.add(fn);
+}
+export function $defer(fn, prev) {
+  if (prev) clearTimeout(prev);
+  return setTimeout(fn, 0);
+}
+
+const _FORM_IDLE = Object.freeze({ pending: false, data: null, method: null, action: null });
+export const $formCtx = { _value: _FORM_IDLE, _cellStack: [] };
+
+function _notifyFormCell(cell, next) {
+  if (!cell) return;
+  cell.v = next;
+  if (cell.s && cell.s.size > 0) {
+    for (const fn of cell.s) {
+      try { fn(next); } catch {}
+    }
+  }
+}
+
+export function $formAct(el, fn, cell) {
+  if (!el) return;
+  if (typeof fn !== "function") {
+    el.$$nnFormFn = null;
+    el.$$nnFormCell = cell || null;
+    if (fn == null || fn === false) el.removeAttribute("action");
+    else el.setAttribute("action", String(fn));
+    return;
+  }
+  el.$$nnFormFn = fn;
+  el.$$nnFormCell = cell || null;
+  if (el.$$nnFormBound) return;
+  el.$$nnFormBound = true;
+  el.$$nnFormSeq = 0;
+  el.addEventListener("submit", (e) => {
+    const curFn = el.$$nnFormFn;
+    if (typeof curFn !== "function") return;
+    e.preventDefault();
+    const curCell = el.$$nnFormCell;
+    const seq = ++el.$$nnFormSeq;
+    const fd = typeof FormData !== "undefined" ? new FormData(el, e.submitter || undefined) : null;
+    const method = (el.getAttribute("method") || "get").toLowerCase();
+    _notifyFormCell(curCell, { pending: true, data: fd, method, action: curFn });
+    $trEnter();
+    const finish = () => {
+      if (el.$$nnFormSeq === seq) _notifyFormCell(curCell, _FORM_IDLE);
+      $trExit();
+    };
+    try {
+      const res = curFn(fd);
+      if (res && typeof res.then === "function") {
+        res.then(finish, finish);
+        return;
+      }
+    } catch (err) {
+      finish();
+      throw err;
+    }
+    finish();
+  });
+}
+
+// Shared microtask flush queue for compile-time Bitmask-reduced components.
+// Drains all Phase 1/2 state+DOM flushes first, then drains passive effects (`$qp`)
+// in child-before-parent FIFO order (capped at 50 passes for React 19 loop safety).
+let _flQ = new Set();
+let _flSwap = new Set();
+let _peQ = [];
+let _peSwap = [];
+let _flDraining = false;
+export function $q(fn) {
+  if (!_flDraining && _flQ.size === 0 && _peQ.length === 0) queueMicrotask($fl);
+  _flQ.add(fn);
+}
+export function $qp(fn) {
+  if (!_flDraining && _flQ.size === 0 && _peQ.length === 0) queueMicrotask($fl);
+  _peQ.push(fn);
+}
+export function $flSync() {
+  if (_flDraining || _flQ.size === 0) return;
+  _flDraining = true;
+  try {
+    let passes = 0;
+    while (_flQ.size > 0) {
+      if (++passes > 50) {
+        _flQ.clear();
+        console.error("[native-next] Maximum update depth exceeded in layout flush.");
+        break;
+      }
+      const q = _flQ;
+      _flQ = _flSwap;
+      _flSwap = q;
+      try {
+        for (const fn of q) fn();
+      } finally {
+        q.clear();
+      }
+    }
+  } finally {
+    _flDraining = false;
+    if (_peQ.length > 0) queueMicrotask($fl);
+  }
+}
+
+export function $fl() {
+  if (_flDraining || (_flQ.size === 0 && _peQ.length === 0)) return;
+  _flDraining = true;
+  try {
+    let passes = 0;
+    while (_flQ.size > 0 || _peQ.length > 0) {
+      if (++passes > 50) {
+        _flQ.clear();
+        _peQ.length = 0;
+        console.error("[native-next] Maximum update depth exceeded in bitmask flush.");
+        break;
+      }
+      if (_flQ.size > 0) {
+        const q = _flQ;
+        _flQ = _flSwap;
+        _flSwap = q;
+        try {
+          for (const fn of q) fn();
+        } finally {
+          q.clear();
+        }
+      }
+      if (_flQ.size === 0 && _peQ.length > 0) {
+        const pe = _peQ;
+        _peQ = _peSwap;
+        _peSwap = pe;
+        try {
+          for (let i = 0; i < pe.length; i++) pe[i]();
+        } finally {
+          pe.length = 0;
+        }
+      }
+    }
+  } finally {
+    _flDraining = false;
+  }
+}
+
 export function createRoot(fn) {
   const owner = { cleanups: [], children: [], parent: currentOwner };
   if (currentOwner) currentOwner.children.push(owner);
@@ -330,13 +595,13 @@ export function batch(fn) {
 
 // --- DOM Primitives ---
 
-export function template(html) {
+export function template(html, isSVG) {
   let cached;
   return () => {
     if (!cached) {
       const t = document.createElement("template");
       t.innerHTML = html;
-      cached = t.content.firstChild;
+      cached = isSVG ? t.content.firstChild.firstChild : t.content.firstChild;
     }
     return cached.cloneNode(true);
   };
@@ -360,10 +625,7 @@ export function insert(anchor, val, prev, mode) {
   while (val && val.$$nn) val = val.__nnRender();
   if (val == null || val === false || val === true) {
     if (prev && prev.length) {
-      for (let i = 0; i < prev.length; i++) {
-        if (prev[i].__nnDispose) prev[i].__nnDispose();
-        if (!isSole && prev[i].parentNode) prev[i].remove();
-      }
+      for (let i = 0; i < prev.length; i++) $unmount(prev[i]);
       prev.length = 0;
     }
     if (isSole) anchor.textContent = "";
@@ -373,9 +635,7 @@ export function insert(anchor, val, prev, mode) {
     const s = String(val);
     if (isSole) {
       if (prev && prev.length) {
-        for (let i = 0; i < prev.length; i++) {
-          if (prev[i].__nnDispose) prev[i].__nnDispose();
-        }
+        for (let i = 0; i < prev.length; i++) $unmount(prev[i]);
         prev.length = 0;
       }
       if (anchor.textContent !== s) anchor.textContent = s;
@@ -386,10 +646,7 @@ export function insert(anchor, val, prev, mode) {
       return prev;
     }
     if (prev && prev.length) {
-      for (let i = 0; i < prev.length; i++) {
-        if (prev[i].__nnDispose) prev[i].__nnDispose();
-        if (prev[i].parentNode) prev[i].remove();
-      }
+      for (let i = 0; i < prev.length; i++) $unmount(prev[i]);
       prev.length = 0;
     }
     const tn = document.createTextNode(s);
@@ -399,6 +656,25 @@ export function insert(anchor, val, prev, mode) {
     out.push(tn);
     return out;
   }
+  if (val instanceof Node && val.nodeType !== 11) {
+    const n = val.parentNode && (!prev || !prev.includes(val)) ? val.cloneNode(true) : val;
+    if (prev && prev.length) {
+      for (let i = 0; i < prev.length; i++) {
+        if (prev[i] !== n) $unmount(prev[i]);
+      }
+      prev.length = 0;
+    } else if (isSole && anchor.firstChild && anchor.firstChild !== n) {
+      anchor.textContent = "";
+    }
+    const out = prev || [];
+    const parent = isContainer ? anchor : (anchor ? anchor.parentNode : null);
+    const refNode = isContainer ? null : anchor;
+    if (parent) {
+      if (n.parentNode !== parent || n.nextSibling !== refNode) parent.insertBefore(n, refNode);
+      out.push(n);
+    }
+    return out;
+  }
   const next = [];
   const pushOne = (item) => {
     while (item && item.$$nn) item = item.__nnRender();
@@ -406,8 +682,12 @@ export function insert(anchor, val, prev, mode) {
     if (Array.isArray(item)) {
       for (let i = 0; i < item.length; i++) pushOne(item[i]);
     } else if (item instanceof DocumentFragment) {
-      const kids = Array.from(item.childNodes);
-      for (let i = 0; i < kids.length; i++) next.push(kids[i]);
+      let c = item.firstChild;
+      while (c) {
+        const nx = c.nextSibling;
+        next.push(c);
+        c = nx;
+      }
     } else if (item instanceof Node) {
       next.push(item.parentNode && (!prev || !prev.includes(item)) ? item.cloneNode(true) : item);
     } else {
@@ -418,8 +698,7 @@ export function insert(anchor, val, prev, mode) {
   if (prev && prev.length) {
     for (let i = 0; i < prev.length; i++) {
       if (!next.includes(prev[i])) {
-        if (prev[i].__nnDispose) prev[i].__nnDispose();
-        if (prev[i].parentNode) prev[i].remove();
+        $unmount(prev[i]);
       }
     }
     prev.length = 0;
@@ -522,7 +801,8 @@ export function spread(el, getProps) {
     const nextEvKeys = [];
     for (const k in prevProps) {
       if (!(k in props) && k !== "children" && k !== "key" && !k.startsWith("on")) {
-        if (k === "className") el.removeAttribute("class");
+        if (k === "ref") $ref(el, null);
+        else if (k === "className") el.removeAttribute("class");
         else el.removeAttribute(k);
       }
     }
@@ -533,6 +813,10 @@ export function spread(el, getProps) {
     const isTextInput = tag === "TEXTAREA" || (tag === "INPUT" && el.type !== "checkbox" && el.type !== "radio");
     for (const [k, v] of Object.entries(props)) {
       if (k === "children" || k === "key") continue;
+      if (k === "ref") {
+        $ref(el, v);
+        continue;
+      }
       if (k.startsWith("on") && typeof v === "function") {
         let ev = k.slice(2).toLowerCase();
         let isCap = false;
@@ -747,13 +1031,19 @@ export function snapCtx() {
   if (_ctxSnapCache !== null) return _ctxSnapCache;
   const m = new Map(_activeCtx);
   let owners = null;
+  let cells = null;
   for (const [ctx] of _activeCtx) {
     if (ctx && ctx._ownerStack && ctx._ownerStack.length > 0) {
       if (!owners) owners = new Map();
       owners.set(ctx, ctx._ownerStack[ctx._ownerStack.length - 1]);
     }
+    if (ctx && ctx._cellStack && ctx._cellStack.length > 0) {
+      if (!cells) cells = new Map();
+      cells.set(ctx, ctx._cellStack[ctx._cellStack.length - 1]);
+    }
   }
   if (owners) m._owners = owners;
+  if (cells) m._cells = cells;
   m._shared = true;
   _ctxSnapCache = m;
   return m;
@@ -764,7 +1054,9 @@ export function runCtx(snap, fn) {
   _ctxSnapCache = null;
   const saved = [];
   const pushedOwners = [];
+  const pushedCells = [];
   const owners = snap._owners;
+  const cells = snap._cells;
   for (const [ctx, val] of snap) {
     const had = _activeCtx.has(ctx);
     saved.push([ctx, ctx._value, had]);
@@ -774,11 +1066,18 @@ export function runCtx(snap, fn) {
       ctx._ownerStack.push(owners.get(ctx));
       pushedOwners.push(ctx);
     }
+    if (cells && cells.has(ctx) && ctx._cellStack) {
+      ctx._cellStack.push(cells.get(ctx));
+      pushedCells.push(ctx);
+    }
   }
   try {
     return fn();
   } finally {
     _ctxSnapCache = null;
+    for (let i = pushedCells.length - 1; i >= 0; i--) {
+      pushedCells[i]._cellStack.pop();
+    }
     for (let i = pushedOwners.length - 1; i >= 0; i--) {
       pushedOwners[i]._ownerStack.pop();
     }
@@ -809,7 +1108,14 @@ export function toNodes(out) {
     return toNodes(out.__nnRender());
   }
   if (out instanceof DocumentFragment) {
-    return Array.from(out.childNodes);
+    const res = [];
+    let c = out.firstChild;
+    while (c) {
+      const nx = c.nextSibling;
+      res.push(c);
+      c = nx;
+    }
+    return res;
   }
   if (out instanceof Node) {
     return [out];
@@ -841,8 +1147,16 @@ export function toNodes(out) {
   if (Array.isArray(out)) {
     const res = [];
     for (let i = 0; i < out.length; i++) {
-      const sub = toNodes(out[i]);
-      for (let j = 0; j < sub.length; j++) res.push(sub[j]);
+      const item = out[i];
+      if (item == null || item === false || item === true) continue;
+      if (item instanceof Node && item.nodeType !== 11) {
+        res.push(item);
+      } else if (typeof item === "string" || typeof item === "number") {
+        res.push(document.createTextNode(String(item)));
+      } else {
+        const sub = toNodes(item);
+        for (let j = 0; j < sub.length; j++) res.push(sub[j]);
+      }
     }
     return res;
   }
@@ -906,8 +1220,7 @@ export function dynTag(tag, props = {}) {
     const v = props[k];
     if (v == null || v === false) continue;
     if (k === "ref") {
-      if (typeof v === "function") v(el);
-      else if (typeof v === "object") v.current = el;
+      $ref(el, v);
     } else if (k === "style") {
       if (typeof v === "string") el.setAttribute("style", v);
       else if (typeof v === "object") Object.assign(el.style, v);
@@ -1100,7 +1413,8 @@ export async function hydrateIslands(root, islands) {
 export async function hydrateStaticIslands(root, islands) {
   if (!root || !islands || typeof document === "undefined") return () => {};
   const disposers = [];
-  const hosts = Array.from(root.querySelectorAll("nn-h"));
+  const allHosts = Array.from(root.querySelectorAll("nn-h"));
+  const hosts = allHosts.filter((el) => !el.parentElement || !el.parentElement.closest("nn-h"));
   await Promise.all(
     hosts.map(async (host) => {
       const id = host.getAttribute("data-id");

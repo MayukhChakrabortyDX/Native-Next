@@ -147,10 +147,10 @@ export function useSyncExternalStore(_sub, getSnap, getServerSnap) {
   if (typeof getServerSnap === "function") return getServerSnap();
   return typeof getSnap === "function" ? getSnap() : undefined;
 }
-export function useId() { return `:nn-ssr-${++_ssrId}:`; }
+export function useId() { return `_r_${(_ssrId++).toString(32)}_`; }
 export function useContext(ctx) { return ctx && "_value" in ctx ? ctx._value : undefined; }
 export function useTransition() { return [false, (fn) => { if (typeof fn === "function") fn(); }]; }
-export function useDeferredValue(v) { return v; }
+export function useDeferredValue(v, initialValue) { return arguments.length > 1 ? initialValue : v; }
 export function useDebugValue() {}
 export function useImperativeHandle() {}
 export function useOptimistic(v) { return [v, () => {}]; }
