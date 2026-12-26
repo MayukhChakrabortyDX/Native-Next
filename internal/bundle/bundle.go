@@ -32,7 +32,6 @@ type tsConfigJSON struct {
 	} `json:"compilerOptions"`
 }
 
-var _ = strings.TrimSpace
 
 // Emit runs the built-in esbuild bundler over Layer 3's ConstructedApp to produce
 // code-split, minified Vercel Build Output API v3 artifacts (`.vercel/output/`).
@@ -66,8 +65,10 @@ func EmitWithProgress(g *understand.ProjectGraph, tr *transform.Result, app *con
 		"react-dom":                 app.ReactCompat,
 		"react-dom/client":          app.ReactCompat,
 		"react-dom/server":          app.ReactCompat,
+		"react-dom/static":          app.ReactCompat,
 		"react/jsx-runtime":         app.JSXRuntimePath,
 		"react/jsx-dev-runtime":     app.JSXRuntimePath,
+		"react/compiler-runtime":    app.ReactCompat,
 	}
 	for k, v := range tsAliases {
 		aliases[k] = v
@@ -185,8 +186,10 @@ func EmitWithProgress(g *understand.ProjectGraph, tr *transform.Result, app *con
 		"react-dom":                 app.ReactCompat,
 		"react-dom/client":          app.ReactCompat,
 		"react-dom/server":          app.ReactCompat,
+		"react-dom/static":          app.ReactCompat,
 		"react/jsx-runtime":         app.JSXRuntimePath,
 		"react/jsx-dev-runtime":     app.JSXRuntimePath,
+		"react/compiler-runtime":    app.ReactCompat,
 		"next/server":               app.NextServerPath,
 		"next/headers":              app.NextServerPath,
 		"next/cache":                app.NextServerPath,
@@ -335,8 +338,10 @@ func EmitWithProgress(g *understand.ProjectGraph, tr *transform.Result, app *con
 			"react-dom":                 app.RSCServerPath,
 			"react-dom/client":          app.RSCServerPath,
 			"react-dom/server":          app.RSCServerPath,
+			"react-dom/static":          app.RSCServerPath,
 			"react/jsx-runtime":         app.RSCServerPath,
 			"react/jsx-dev-runtime":     app.RSCServerPath,
+			"react/compiler-runtime":    app.RSCServerPath,
 			"next/server":               app.NextServerPath,
 			"next/headers":              app.NextServerPath,
 			"next/cache":                app.NextServerPath,

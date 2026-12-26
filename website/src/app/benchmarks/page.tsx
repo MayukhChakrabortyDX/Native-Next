@@ -20,59 +20,67 @@ interface GauntletPhase {
 const GAUNTLET_PHASES: GauntletPhase[] = [
   {
     phase: "0. Initial Mount (~420 components)",
-    classic: "5.77 ms",
-    compiler: "5.62 ms",
-    ncc: "4.68 ms",
-    vsClassic: "1.23×",
-    vsCompiler: "1.20×",
+    classic: "8.16 ms",
+    compiler: "8.50 ms",
+    ncc: "6.82 ms",
+    vsClassic: "1.20×",
+    vsCompiler: "1.25×",
   },
   {
     phase: "1. Store + Telemetry Storm (500×)",
-    classic: "136.52 ms",
-    compiler: "57.63 ms",
-    ncc: "20.75 ms",
-    vsClassic: "6.58×",
-    vsCompiler: "2.78×",
+    classic: "193.54 ms",
+    compiler: "82.21 ms",
+    ncc: "22.10 ms",
+    vsClassic: "8.76×",
+    vsCompiler: "3.72×",
   },
   {
     phase: "2. Grid / Reducer / Imperative (150×)",
-    classic: "45.30 ms",
-    compiler: "35.78 ms",
-    ncc: "31.89 ms",
-    vsClassic: "1.42×",
-    vsCompiler: "1.12×",
+    classic: "67.62 ms",
+    compiler: "54.10 ms",
+    ncc: "33.56 ms",
+    vsClassic: "2.01×",
+    vsCompiler: "1.61×",
   },
   {
     phase: "3. Context + Insertion Cascade (150×)",
-    classic: "34.54 ms",
-    compiler: "11.83 ms",
-    ncc: "5.69 ms",
-    vsClassic: "6.07×",
-    vsCompiler: "2.08×",
+    classic: "43.36 ms",
+    compiler: "17.51 ms",
+    ncc: "6.04 ms",
+    vsClassic: "7.18×",
+    vsCompiler: "2.90×",
   },
   {
     phase: "4. Deferred + Transition + Optimistic (60×)",
-    classic: "13.69 ms",
-    compiler: "2.52 ms",
-    ncc: "1.13 ms",
-    vsClassic: "12.12×",
-    vsCompiler: "2.23×",
+    classic: "18.37 ms",
+    compiler: "3.63 ms",
+    ncc: "1.17 ms",
+    vsClassic: "15.70×",
+    vsCompiler: "3.10×",
   },
   {
     phase: "5. Form Actions + use(Ctx | Promise)",
-    classic: "6.32 ms",
-    compiler: "5.10 ms",
-    ncc: "1.75 ms",
-    vsClassic: "3.61×",
-    vsCompiler: "2.91×",
+    classic: "8.08 ms",
+    compiler: "6.76 ms",
+    ncc: "2.37 ms",
+    vsClassic: "3.41×",
+    vsCompiler: "2.85×",
+  },
+  {
+    phase: "5B. R19.2 Activity / Hooks / EarlyRet / DOM",
+    classic: "4.41 ms",
+    compiler: "4.15 ms",
+    ncc: "1.78 ms",
+    vsClassic: "2.48×",
+    vsCompiler: "2.33×",
   },
   {
     phase: "6. Full Unmount & Cleanup Audit",
-    classic: "0.62 ms",
-    compiler: "0.64 ms",
-    ncc: "0.93 ms",
-    vsClassic: "0.67×",
-    vsCompiler: "0.69×",
+    classic: "1.08 ms",
+    compiler: "0.92 ms",
+    ncc: "0.99 ms",
+    vsClassic: "1.09×",
+    vsCompiler: "0.93×",
     worse: true,
   },
 ];
@@ -86,12 +94,12 @@ interface GauntletMemRow {
 }
 
 const GAUNTLET_MEMORY: GauntletMemRow[] = [
-  { metric: "Baseline Heap (pre-mount, forced GC)", classic: "0.95 MB", compiler: "0.95 MB", ncc: "0.58 MB", vsCompiler: "1.64× lower" },
-  { metric: "Mounted Retained Heap (forced GC)", classic: "1.71 MB", compiler: "1.76 MB", ncc: "1.28 MB", vsCompiler: "1.38× lower" },
-  { metric: "Peak Working Heap (under stress)", classic: "9.02 MB", compiler: "10.58 MB", ncc: "5.16 MB", vsCompiler: "2.05× lower" },
-  { metric: "Post-Unmount Retained Heap (forced GC)", classic: "2.04 MB", compiler: "1.98 MB", ncc: "1.14 MB", vsCompiler: "1.74× lower" },
-  { metric: "Post-Unmount Leak Delta (vs baseline)", classic: "+1.09 MB", compiler: "+1.03 MB", ncc: "+0.56 MB", vsCompiler: "1.84× lower" },
-  { metric: "Client JS Bundle (raw / gzip)", classic: "227.18 / 70.81 KB", compiler: "232.63 / 73.03 KB", ncc: "86.39 / 25.98 KB", vsCompiler: "-64.4% gz" },
+  { metric: "Baseline Heap (pre-mount, forced GC)", classic: "0.95 MB", compiler: "0.96 MB", ncc: "0.59 MB", vsCompiler: "1.63× lower" },
+  { metric: "Mounted Retained Heap (forced GC)", classic: "1.77 MB", compiler: "1.83 MB", ncc: "1.30 MB", vsCompiler: "1.41× lower" },
+  { metric: "Peak Working Heap (under stress)", classic: "8.65 MB", compiler: "7.31 MB", ncc: "2.60 MB", vsCompiler: "2.81× lower" },
+  { metric: "Post-Unmount Retained Heap (forced GC)", classic: "2.26 MB", compiler: "2.09 MB", ncc: "1.16 MB", vsCompiler: "1.80× lower" },
+  { metric: "Post-Unmount Leak Delta (vs baseline)", classic: "+1.31 MB", compiler: "+1.13 MB", ncc: "+0.57 MB", vsCompiler: "1.98× lower" },
+  { metric: "Client JS Bundle (raw / gzip)", classic: "230.70 / 71.86 KB", compiler: "238.83 / 74.88 KB", ncc: "110.90 / 32.87 KB", vsCompiler: "-56.1% gz" },
 ];
 
 interface BuildRow {
@@ -268,7 +276,8 @@ export default function BenchmarksPage() {
             <p className="mt-1 text-xs text-[#666]">
               Identical un-memoized React 19 source (<code className="font-mono text-[#aaa]">benchmarks/react19-gauntlet/src/GauntletApp.tsx</code>, zero{" "}
               <code className="font-mono">React.memo</code>) exercising all 19 React 19 hooks +{" "}
-              <code className="font-mono">use(Context | Promise)</code> across ~420 live components. Headless Chrome CDP, 1 warmup + median of 3 runs, <span className="text-emerald-400">7/7 exact 3-way parity</span>.
+              <code className="font-mono">use(Context | Promise)</code> + React 19.2{" "}
+              <code className="font-mono">&lt;Activity&gt;</code>, custom hooks, early returns, form actions &amp; DOM hoisting across ~420 live components. Headless Chrome CDP, 1 warmup + median of 3 runs, <span className="text-emerald-400">8/8 exact 3-way parity</span>.
             </p>
           </div>
           <a
@@ -283,10 +292,10 @@ export default function BenchmarksPage() {
 
         <div className="mt-5 grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-[#1c1c1c] bg-[#1c1c1c] sm:grid-cols-4">
           {[
-            ["3.61×", "vs Classic React 19", "67.21 ms vs 242.79 ms"],
-            ["1.78×", "vs React Compiler", "67.21 ms vs 119.44 ms"],
-            ["2.05×", "Lower peak heap", "5.16 MB vs 10.58 MB RC"],
-            ["-64.4%", "Smaller gzip JS", "25.98 KB vs 73.03 KB RC"],
+            ["4.60×", "vs Classic React 19", "74.92 ms vs 344.82 ms"],
+            ["2.38×", "vs React Compiler", "74.92 ms vs 178.47 ms"],
+            ["2.81×", "Lower peak heap", "2.60 MB vs 7.31 MB RC"],
+            ["-56.1%", "Smaller gzip JS", "32.87 KB vs 74.88 KB RC"],
           ].map(([stat, label, detail]) => (
             <div key={label} className="bg-black p-4">
               <div className="font-mono text-xl font-semibold tracking-tight text-white">{stat}</div>
@@ -324,12 +333,12 @@ export default function BenchmarksPage() {
                 </tr>
               ))}
               <tr className="bg-[#0a0a0a] font-medium">
-                <td className="px-3.5 py-2.5 text-white">TOTAL V8 SCRIPT DURATION (7/7 Parity)</td>
-                <td className="px-3 py-2.5 text-right font-mono text-[#888]">242.79 ms</td>
-                <td className="px-3 py-2.5 text-right font-mono text-[#aaa]">119.44 ms</td>
-                <td className="px-3 py-2.5 text-right font-mono text-white">67.21 ms</td>
-                <td className="px-3 py-2.5 text-right font-mono text-emerald-400">3.61×</td>
-                <td className="px-3 py-2.5 text-right font-mono text-[#6b8eff]">1.78×</td>
+                <td className="px-3.5 py-2.5 text-white">TOTAL V8 SCRIPT DURATION (8/8 Parity)</td>
+                <td className="px-3 py-2.5 text-right font-mono text-[#888]">344.82 ms</td>
+                <td className="px-3 py-2.5 text-right font-mono text-[#aaa]">178.47 ms</td>
+                <td className="px-3 py-2.5 text-right font-mono text-white">74.92 ms</td>
+                <td className="px-3 py-2.5 text-right font-mono text-emerald-400">4.60×</td>
+                <td className="px-3 py-2.5 text-right font-mono text-[#6b8eff]">2.38×</td>
               </tr>
             </tbody>
           </table>

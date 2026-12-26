@@ -26,13 +26,20 @@ if (typeof document !== "undefined" && typeof window !== "undefined" && !(window
   const evs = ["click", "input", "keydown", "keyup", "change", "submit", "pointerdown", "pointerup"];
   const dispatch = (e) => {
     let n = e.target;
+    let cur = null;
     const prop = "$$" + e.type;
-    while (n && n !== document) {
-      if (typeof n[prop] === "function") {
-        n[prop](e);
-        if (e.cancelBubble) return;
+    Object.defineProperty(e, "currentTarget", { configurable: true, get() { return cur; } });
+    try {
+      while (n && n !== document) {
+        if (typeof n[prop] === "function") {
+          cur = n;
+          n[prop](e);
+          if (e.cancelBubble) return;
+        }
+        n = n.parentNode;
       }
-      n = n.parentNode;
+    } finally {
+      cur = null;
     }
   };
   for (let i = 0; i < evs.length; i++) document.addEventListener(evs[i], dispatch);
@@ -189,61 +196,182 @@ export function $ref(el, r, val = el) {
   }
 }
 
-function _runLayoutDisposesTree(node) {
-  if (!node || node.nodeType === 3) return;
-  if (typeof node.__nnLayoutDispose === "function") {
-    const fn = node.__nnLayoutDispose;
+let _unmountGen = 0;
+let _unmountDepth = 0;
+let _unmountWasConn = false;
+
+function _collectUnmountConn(node, refs, disposes) {
+  const ld = node.__nnLayoutDispose;
+  if (ld !== undefined && ld !== null) {
     node.__nnLayoutDispose = null;
-    try { fn(); } catch {}
+    try { ld(); } catch {}
   }
-  if (node.nodeType === 1 || node.nodeType === 11) {
-    let ch = node.firstChild;
-    while (ch) {
-      const next = ch.nextSibling;
-      _runLayoutDisposesTree(ch);
-      ch = next;
+  if (node.__nnRef !== undefined || node.__nnRefClean !== undefined) refs.push(node);
+  if (node.__nnDispose !== undefined && node.__nnDispose !== null) disposes.push(node);
+  if (!node.__nnLeaf) {
+    for (let ch = node.firstChild; ch; ch = ch.nextSibling) {
+      if (ch.nodeType !== 3) _collectUnmountConn(ch, refs, disposes);
     }
   }
 }
 
-function _detachRefsTree(node) {
-  if (!node || node.nodeType === 3) return;
-  if (node.__nnRef || node.__nnRefClean) $ref(node, null);
-  if (node.nodeType === 1 || node.nodeType === 11) {
-    let ch = node.firstChild;
-    while (ch) {
-      const next = ch.nextSibling;
-      _detachRefsTree(ch);
-      ch = next;
-    }
+function _collectUnmountDetached(node, gen, refs, disposes) {
+  node.__nnUG = gen;
+  const ld = node.__nnLayoutDispose;
+  if (ld !== undefined && ld !== null) {
+    node.__nnLayoutDispose = null;
+    try { ld(); } catch {}
   }
-}
-
-function _disposeTree(node) {
-  if (!node || node.nodeType === 3) return;
-  if (typeof node.__nnDispose === "function") {
-    const fn = node.__nnDispose;
-    node.__nnDispose = null;
-    try { fn(); } catch {}
-  }
-  if (node.nodeType === 1 || node.nodeType === 11) {
-    let ch = node.firstChild;
-    while (ch) {
-      const next = ch.nextSibling;
-      _disposeTree(ch);
-      ch = next;
+  if (node.__nnRef !== undefined || node.__nnRefClean !== undefined) refs.push(node);
+  if (node.__nnDispose !== undefined && node.__nnDispose !== null) disposes.push(node);
+  if (!node.__nnLeaf) {
+    for (let ch = node.firstChild; ch; ch = ch.nextSibling) {
+      if (ch.nodeType !== 3) _collectUnmountDetached(ch, gen, refs, disposes);
     }
   }
 }
 
 export function $unmount(node) {
   if (!node) return;
-  if (node.nodeType !== 3) {
-    _runLayoutDisposesTree(node);
-    _detachRefsTree(node);
-    _disposeTree(node);
+  if (_unmountDepth > 0) {
+    if (_unmountWasConn ? !node.isConnected : node.__nnUG === _unmountGen) return;
   }
+  if (node.nodeType === 3) {
+    if (_unmountDepth === 0 && node.parentNode) node.remove();
+    return;
+  }
+  // Zero-allocation fast path for leaf-cleanup or childless nodes.
+  if (node.__nnLeaf || !node.firstChild) {
+    const ld = node.__nnLayoutDispose;
+    if (ld !== undefined && ld !== null) {
+      node.__nnLayoutDispose = null;
+      try { ld(); } catch {}
+    }
+    if (node.__nnRef !== undefined || node.__nnRefClean !== undefined) $ref(node, null);
+    if (node.parentNode) node.remove();
+    const fn = node.__nnDispose;
+    if (fn !== undefined && fn !== null) {
+      node.__nnDispose = null;
+      try { fn(); } catch {}
+    }
+    return;
+  }
+  const isTop = _unmountDepth === 0;
+  const wasConn = isTop ? node.isConnected : _unmountWasConn;
+  const refs = [];
+  const disposes = [];
+  if (wasConn) {
+    _collectUnmountConn(node, refs, disposes);
+  } else {
+    const gen = isTop ? ++_unmountGen : _unmountGen;
+    _collectUnmountDetached(node, gen, refs, disposes);
+  }
+  for (let i = 0; i < refs.length; i++) $ref(refs[i], null);
   if (node.parentNode) node.remove();
+  if (isTop) _unmountWasConn = wasConn;
+  _unmountDepth++;
+  try {
+    for (let i = 0; i < disposes.length; i++) {
+      const n = disposes[i];
+      const fn = n.__nnDispose;
+      if (fn !== undefined && fn !== null) {
+        n.__nnDispose = null;
+        try { fn(); } catch {}
+      }
+    }
+  } finally {
+    _unmountDepth--;
+    if (isTop) _unmountWasConn = false;
+  }
+}
+
+// Dispose-only teardown (runs layout disposes, ref cleanups, and passive disposes WITHOUT
+// calling node.remove()). Used before container.replaceChildren(...) to avoid N live removals.
+export function $dispose(node) {
+  if (!node || node.nodeType === 3) return;
+  if (node.__nnLeaf || !node.firstChild) {
+    const ld = node.__nnLayoutDispose;
+    if (ld !== undefined && ld !== null) {
+      node.__nnLayoutDispose = null;
+      try { ld(); } catch {}
+    }
+    if (node.__nnRef !== undefined || node.__nnRefClean !== undefined) $ref(node, null);
+    const fn = node.__nnDispose;
+    if (fn !== undefined && fn !== null) {
+      node.__nnDispose = null;
+      try { fn(); } catch {}
+    }
+    return;
+  }
+  const gen = _unmountDepth === 0 ? ++_unmountGen : _unmountGen;
+  const refs = [];
+  const disposes = [];
+  _collectUnmountDetached(node, gen, refs, disposes);
+  for (let i = 0; i < refs.length; i++) $ref(refs[i], null);
+  _unmountDepth++;
+  try {
+    for (let i = 0; i < disposes.length; i++) {
+      const n = disposes[i];
+      const fn = n.__nnDispose;
+      if (fn !== undefined && fn !== null) {
+        n.__nnDispose = null;
+        try { fn(); } catch {}
+      }
+    }
+  } finally {
+    _unmountDepth--;
+  }
+}
+
+let _actHiddenDepth = 0;
+export function $actHidden() {
+  return _actHiddenDepth > 0;
+}
+export function $actEnterHidden() {
+  _actHiddenDepth++;
+}
+export function $actExitHidden() {
+  if (_actHiddenDepth > 0) _actHiddenDepth--;
+}
+export function $suspendTree(node) {
+  if (!node || node.nodeType === 3) return;
+  if (typeof node.__nnSuspend === "function") {
+    try { node.__nnSuspend(); } catch {}
+  }
+  if (node.__nnRef !== undefined && node.__nnRef !== null) {
+    node.__nnSavedRef = node.__nnRef;
+    node.__nnSavedRefVal = node.__nnRefVal;
+    $ref(node, null);
+  }
+  if (node.firstChild) {
+    let ch = node.firstChild;
+    while (ch) {
+      const next = ch.nextSibling;
+      $suspendTree(ch);
+      ch = next;
+    }
+  }
+}
+export function $resumeTree(node) {
+  if (!node || node.nodeType === 3) return;
+  if (node.__nnSavedRef !== undefined) {
+    const sr = node.__nnSavedRef;
+    const sv = node.__nnSavedRefVal;
+    node.__nnSavedRef = undefined;
+    node.__nnSavedRefVal = undefined;
+    $ref(node, sr, sv);
+  }
+  if (typeof node.__nnResume === "function") {
+    try { node.__nnResume(); } catch {}
+  }
+  if (node.firstChild) {
+    let ch = node.firstChild;
+    while (ch) {
+      const next = ch.nextSibling;
+      $resumeTree(ch);
+      ch = next;
+    }
+  }
 }
 
 export function $depsChanged(prev, next) {
@@ -271,17 +399,27 @@ export function $ses(subscribe, getSnapshot, onChange) {
 
 let _trDepth = 0;
 const _trEnd = new Set();
+const _trTypes = [];
 export function $trEnter() {
   _trDepth++;
 }
 export function $trExit() {
-  if (_trDepth > 0 && --_trDepth === 0 && _trEnd.size > 0) {
-    const cbs = Array.from(_trEnd);
-    _trEnd.clear();
-    for (let i = 0; i < cbs.length; i++) {
-      try { cbs[i](); } catch {}
+  if (_trDepth > 0 && --_trDepth === 0) {
+    _trTypes.length = 0;
+    if (_trEnd.size > 0) {
+      const cbs = Array.from(_trEnd);
+      _trEnd.clear();
+      for (let i = 0; i < cbs.length; i++) {
+        try { cbs[i](); } catch {}
+      }
     }
   }
+}
+export function $addTrType(t) {
+  if (_trDepth > 0 && typeof t === "string" && t) _trTypes.push(t);
+}
+export function $getTrTypes() {
+  return _trTypes.slice();
 }
 export function $onTrEnd(fn) {
   if (_trDepth > 0 && typeof fn === "function") _trEnd.add(fn);
@@ -304,82 +442,152 @@ function _notifyFormCell(cell, next) {
   }
 }
 
-export function $formAct(el, fn, cell) {
+function _runFormSubmit(el, e, curFn) {
+  if (typeof curFn !== "function") return;
+  e.preventDefault();
+  const curCell = el.$$nnFormCell || null;
+  const seq = (el.$$nnFormSeq = (el.$$nnFormSeq || 0) + 1);
+  const fd = typeof FormData !== "undefined" ? new FormData(el, e.submitter || undefined) : null;
+  const method = (el.getAttribute("method") || "get").toLowerCase();
+  _notifyFormCell(curCell, { pending: true, data: fd, method, action: curFn });
+  $trEnter();
+  const finish = (ok) => {
+    if (ok && typeof el.reset === "function") {
+      try { el.reset(); } catch {}
+    }
+    if (el.$$nnFormSeq === seq) _notifyFormCell(curCell, _FORM_IDLE);
+    $trExit();
+  };
+  try {
+    const res = curFn(fd);
+    if (res && typeof res.then === "function") {
+      res.then(() => finish(true), () => finish(false));
+      return;
+    }
+  } catch (err) {
+    finish(false);
+    throw err;
+  }
+  finish(true);
+}
+
+let _formBtnDelegated = false;
+function _ensureFormBtnDelegation() {
+  if (_formBtnDelegated || typeof document === "undefined") return;
+  _formBtnDelegated = true;
+  document.addEventListener("submit", (e) => {
+    if (e.defaultPrevented) return;
+    const submitter = e.submitter;
+    const form = e.target;
+    if (submitter && typeof submitter.$$nnFormAction === "function" && form && form.tagName === "FORM") {
+      _runFormSubmit(form, e, submitter.$$nnFormAction);
+    }
+  });
+}
+
+export function $formBtnAct(el, fn) {
   if (!el) return;
   if (typeof fn !== "function") {
+    el.$$nnFormAction = null;
+    if (fn == null || fn === false) el.removeAttribute("formaction");
+    else el.setAttribute("formaction", String(fn));
+    return;
+  }
+  el.$$nnFormAction = fn;
+  el.removeAttribute("formaction");
+  _ensureFormBtnDelegation();
+}
+
+export function $formAct(el, fn, cell) {
+  if (!el) return;
+  if (cell) el.$$nnFormCell = cell;
+  if (typeof fn !== "function") {
     el.$$nnFormFn = null;
-    el.$$nnFormCell = cell || null;
     if (fn == null || fn === false) el.removeAttribute("action");
     else el.setAttribute("action", String(fn));
     return;
   }
   el.$$nnFormFn = fn;
-  el.$$nnFormCell = cell || null;
   if (el.$$nnFormBound) return;
   el.$$nnFormBound = true;
-  el.$$nnFormSeq = 0;
   el.addEventListener("submit", (e) => {
-    const curFn = el.$$nnFormFn;
+    if (e.defaultPrevented) return;
+    const submitter = e.submitter;
+    const curFn = (submitter && typeof submitter.$$nnFormAction === "function")
+      ? submitter.$$nnFormAction
+      : el.$$nnFormFn;
     if (typeof curFn !== "function") return;
-    e.preventDefault();
-    const curCell = el.$$nnFormCell;
-    const seq = ++el.$$nnFormSeq;
-    const fd = typeof FormData !== "undefined" ? new FormData(el, e.submitter || undefined) : null;
-    const method = (el.getAttribute("method") || "get").toLowerCase();
-    _notifyFormCell(curCell, { pending: true, data: fd, method, action: curFn });
-    $trEnter();
-    const finish = () => {
-      if (el.$$nnFormSeq === seq) _notifyFormCell(curCell, _FORM_IDLE);
-      $trExit();
-    };
-    try {
-      const res = curFn(fd);
-      if (res && typeof res.then === "function") {
-        res.then(finish, finish);
-        return;
-      }
-    } catch (err) {
-      finish();
-      throw err;
-    }
-    finish();
+    _runFormSubmit(el, e, curFn);
   });
 }
 
+export function requestFormReset(form) {
+  if (!form || typeof form.reset !== "function") return;
+  if (_trDepth > 0) {
+    $onTrEnd(() => {
+      try { form.reset(); } catch {}
+    });
+  } else {
+    queueMicrotask(() => {
+      try { form.reset(); } catch {}
+    });
+  }
+}
+
 // Shared microtask flush queue for compile-time Bitmask-reduced components.
-// Drains all Phase 1/2 state+DOM flushes first, then drains passive effects (`$qp`)
-// in child-before-parent FIFO order (capped at 50 passes for React 19 loop safety).
-let _flQ = new Set();
-let _flSwap = new Set();
+// Drains all Phase 1/2 state+DOM flushes (_flQ) first, then Phase 2.5 layout effects (_leQ)
+// across all components (preventing cross-component write->read layout thrashing), then
+// Phase 3 passive effects (_peQ) in FIFO order (capped at 50 passes for React 19 loop safety).
+let _flQ = [];
+let _flSwap = [];
+let _leQ = [];
+let _leSwap = [];
 let _peQ = [];
 let _peSwap = [];
 let _flDraining = false;
 export function $q(fn) {
-  if (!_flDraining && _flQ.size === 0 && _peQ.length === 0) queueMicrotask($fl);
-  _flQ.add(fn);
+  if (!_flDraining && _flQ.length === 0 && _leQ.length === 0 && _peQ.length === 0) queueMicrotask($fl);
+  _flQ.push(fn);
+}
+export function $ql(fn) {
+  if (!_flDraining && _flQ.length === 0 && _leQ.length === 0 && _peQ.length === 0) queueMicrotask($fl);
+  _leQ.push(fn);
 }
 export function $qp(fn) {
-  if (!_flDraining && _flQ.size === 0 && _peQ.length === 0) queueMicrotask($fl);
+  if (!_flDraining && _flQ.length === 0 && _leQ.length === 0 && _peQ.length === 0) queueMicrotask($fl);
   _peQ.push(fn);
 }
 export function $flSync() {
-  if (_flDraining || _flQ.size === 0) return;
+  if (_flDraining || (_flQ.length === 0 && _leQ.length === 0)) return;
   _flDraining = true;
   try {
     let passes = 0;
-    while (_flQ.size > 0) {
+    while (_flQ.length > 0 || _leQ.length > 0) {
       if (++passes > 50) {
-        _flQ.clear();
+        _flQ.length = 0;
+        _leQ.length = 0;
         console.error("[native-next] Maximum update depth exceeded in layout flush.");
         break;
       }
-      const q = _flQ;
-      _flQ = _flSwap;
-      _flSwap = q;
-      try {
-        for (const fn of q) fn();
-      } finally {
-        q.clear();
+      if (_flQ.length > 0) {
+        const q = _flQ;
+        _flQ = _flSwap;
+        _flSwap = q;
+        try {
+          for (let i = 0; i < q.length; i++) q[i]();
+        } finally {
+          q.length = 0;
+        }
+      }
+      if (_flQ.length === 0 && _leQ.length > 0) {
+        const le = _leQ;
+        _leQ = _leSwap;
+        _leSwap = le;
+        try {
+          for (let i = 0; i < le.length; i++) le[i]();
+        } finally {
+          le.length = 0;
+        }
       }
     }
   } finally {
@@ -389,28 +597,39 @@ export function $flSync() {
 }
 
 export function $fl() {
-  if (_flDraining || (_flQ.size === 0 && _peQ.length === 0)) return;
+  if (_flDraining || (_flQ.length === 0 && _leQ.length === 0 && _peQ.length === 0)) return;
   _flDraining = true;
   try {
     let passes = 0;
-    while (_flQ.size > 0 || _peQ.length > 0) {
+    while (_flQ.length > 0 || _leQ.length > 0 || _peQ.length > 0) {
       if (++passes > 50) {
-        _flQ.clear();
+        _flQ.length = 0;
+        _leQ.length = 0;
         _peQ.length = 0;
         console.error("[native-next] Maximum update depth exceeded in bitmask flush.");
         break;
       }
-      if (_flQ.size > 0) {
+      if (_flQ.length > 0) {
         const q = _flQ;
         _flQ = _flSwap;
         _flSwap = q;
         try {
-          for (const fn of q) fn();
+          for (let i = 0; i < q.length; i++) q[i]();
         } finally {
-          q.clear();
+          q.length = 0;
         }
       }
-      if (_flQ.size === 0 && _peQ.length > 0) {
+      if (_flQ.length === 0 && _leQ.length > 0) {
+        const le = _leQ;
+        _leQ = _leSwap;
+        _leSwap = le;
+        try {
+          for (let i = 0; i < le.length; i++) le[i]();
+        } finally {
+          le.length = 0;
+        }
+      }
+      if (_flQ.length === 0 && _leQ.length === 0 && _peQ.length > 0) {
         const pe = _peQ;
         _peQ = _peSwap;
         _peSwap = pe;
@@ -1215,6 +1434,7 @@ export function dynTag(tag, props = {}) {
   if (typeof tag === "function") return tag(props);
   if (typeof tag !== "string" || typeof document === "undefined") return document.createComment("dyn");
   const el = document.createElement(tag);
+  const isCustom = tag.includes("-");
   for (const k in props) {
     if (k === "children" || k === "key") continue;
     const v = props[k];
@@ -1227,17 +1447,24 @@ export function dynTag(tag, props = {}) {
     } else if (k === "dangerouslySetInnerHTML") {
       if (v && v.__html != null) el.innerHTML = String(v.__html);
     } else if (k.startsWith("on") && typeof v === "function") {
-      let ev = k.slice(2).toLowerCase();
+      let rawName = k.slice(2);
       let isCap = false;
-      if (ev.endsWith("capture") && ev.length > 7) {
-        ev = ev.slice(0, -7);
+      if (rawName.endsWith("Capture") && rawName.length > 7) {
+        rawName = rawName.slice(0, -7);
         isCap = true;
       }
-      if (ev === "doubleclick") ev = "dblclick";
-      if (ev === "change" && (tag === "textarea" || (tag === "input" && props.type !== "checkbox" && props.type !== "radio"))) {
-        ev = "input";
+      let ev = rawName.toLowerCase();
+      if (isCustom) {
+        if (ev !== "click" && ev !== "input" && ev !== "change" && ev !== "focus" && ev !== "blur") ev = rawName;
+      } else {
+        if (ev === "doubleclick") ev = "dblclick";
+        if (ev === "change" && (tag === "textarea" || (tag === "input" && props.type !== "checkbox" && props.type !== "radio"))) {
+          ev = "input";
+        }
       }
       _setIndirectedEv(el, isCap ? ev + ":capture" : ev, ev, v, isCap);
+    } else if (isCustom && k !== "className" && k !== "class" && k !== "htmlFor") {
+      $cprop(el, k, v);
     } else {
       const attrName = k === "className" ? "class" : k === "htmlFor" ? "for" : k;
       el.setAttribute(attrName, v === true ? "" : String(v));
@@ -1293,11 +1520,34 @@ export function ensureStreamRegistry() {
   return window.__nn;
 }
 
-function reviveProps(val, reg) {
+export function reviveProps(val, reg) {
   if (val == null || typeof val !== "object") return val;
   if (Array.isArray(val)) return val.map((x) => reviveProps(x, reg));
   if (typeof val.$nnPromise === "number" && Object.keys(val).length === 1 && reg) {
     return reg.promise(val.$nnPromise);
+  }
+  if (typeof val.$nnType === "string") {
+    switch (val.$nnType) {
+      case "date": return new Date(val.v);
+      case "bigint": return BigInt(val.v);
+      case "regexp": return new RegExp(val.s, val.f);
+      case "url": return new URL(val.v);
+      case "map": return new Map((val.v || []).map(([k, v]) => [reviveProps(k, reg), reviveProps(v, reg)]));
+      case "set": return new Set((val.v || []).map((v) => reviveProps(v, reg)));
+      case "action": {
+        const id = val.id;
+        const bound = reviveProps(val.bound || [], reg);
+        return async (...args) => {
+          const res = await fetch(`/_nn_action/${id}`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify([...bound, ...args]),
+          });
+          if (!res.ok) throw new Error(await res.text());
+          return res.json();
+        };
+      }
+    }
   }
   const out = {};
   for (const k in val) out[k] = reviveProps(val[k], reg);
@@ -1410,6 +1660,248 @@ export async function hydrateIslands(root, islands) {
 // In-place hydration for compile-time pre-rendered static HTML (`data-nn-ssg="1"`).
 // Queries `<nn-h>` interactive island markers directly via `root.querySelectorAll("nn-h")`
 // so purely static page/layout/footer HTML stays untouched in the DOM with zero JS loaded.
+export function $cprop(el, key, val) {
+  if (!el) return;
+  if (key in el) {
+    el[key] = val;
+    return;
+  }
+  if (val == null || val === false) el.removeAttribute(key);
+  else el.setAttribute(key, val === true ? "" : String(val));
+}
+
+// --- React 19 Resource Preloading APIs, Head Metadata Hoisting, Stylesheet Precedence & Async Script Dedup ---
+const _preloadedLinks = new Set();
+const _stylePrecedenceOrder = [];
+const _hoistedStyles = new Map(); // href -> { el, count, precedence }
+const _loadedAsyncScripts = new Set();
+
+function _insertByPrecedence(el, precedence) {
+  if (typeof document === "undefined" || !document.head) return;
+  const prec = String(precedence || "default");
+  el.setAttribute("data-precedence", prec);
+  let idx = _stylePrecedenceOrder.indexOf(prec);
+  if (idx < 0) {
+    _stylePrecedenceOrder.push(prec);
+    document.head.appendChild(el);
+    return;
+  }
+  // Insert after the last element of this precedence group (or before the first element of a later group).
+  const head = document.head;
+  const kids = head.children;
+  let lastSame = null;
+  let firstLater = null;
+  for (let i = 0; i < kids.length; i++) {
+    const p = kids[i].getAttribute("data-precedence");
+    if (!p) continue;
+    const pi = _stylePrecedenceOrder.indexOf(p);
+    if (pi === idx) lastSame = kids[i];
+    else if (pi > idx && !firstLater) firstLater = kids[i];
+  }
+  if (lastSame && lastSame.nextSibling) head.insertBefore(el, lastSame.nextSibling);
+  else if (firstLater) head.insertBefore(el, firstLater);
+  else head.appendChild(el);
+}
+
+export function prefetchDNS(href) {
+  if (!href || typeof document === "undefined" || !document.head) return;
+  const key = "dns-prefetch|" + href;
+  if (_preloadedLinks.has(key)) return;
+  _preloadedLinks.add(key);
+  const el = document.createElement("link");
+  el.rel = "dns-prefetch";
+  el.href = String(href);
+  document.head.appendChild(el);
+}
+
+export function preconnect(href, opts) {
+  if (!href || typeof document === "undefined" || !document.head) return;
+  const key = "preconnect|" + href;
+  if (_preloadedLinks.has(key)) return;
+  _preloadedLinks.add(key);
+  const el = document.createElement("link");
+  el.rel = "preconnect";
+  el.href = String(href);
+  if (opts && opts.crossOrigin != null) el.setAttribute("crossorigin", String(opts.crossOrigin));
+  document.head.appendChild(el);
+}
+
+export function preload(href, opts) {
+  if (!href || typeof document === "undefined" || !document.head) return;
+  const asType = opts && opts.as ? String(opts.as) : "";
+  const key = "preload|" + href + "|" + asType;
+  if (_preloadedLinks.has(key)) return;
+  _preloadedLinks.add(key);
+  const el = document.createElement("link");
+  el.rel = "preload";
+  el.href = String(href);
+  if (asType) el.as = asType;
+  if (opts) {
+    if (opts.crossOrigin != null) el.setAttribute("crossorigin", String(opts.crossOrigin));
+    if (opts.integrity) el.integrity = String(opts.integrity);
+    if (opts.nonce) el.nonce = String(opts.nonce);
+    if (opts.fetchPriority) el.setAttribute("fetchpriority", String(opts.fetchPriority));
+    if (opts.type) el.type = String(opts.type);
+    if (opts.imageSrcSet) el.setAttribute("imagesrcset", String(opts.imageSrcSet));
+    if (opts.imageSizes) el.setAttribute("imagesizes", String(opts.imageSizes));
+    if (opts.media) el.media = String(opts.media);
+  }
+  document.head.appendChild(el);
+}
+
+export function preloadModule(href, opts) {
+  if (!href || typeof document === "undefined" || !document.head) return;
+  const key = "modulepreload|" + href;
+  if (_preloadedLinks.has(key)) return;
+  _preloadedLinks.add(key);
+  const el = document.createElement("link");
+  el.rel = "modulepreload";
+  el.href = String(href);
+  if (opts) {
+    if (opts.as) el.as = String(opts.as);
+    if (opts.crossOrigin != null) el.setAttribute("crossorigin", String(opts.crossOrigin));
+    if (opts.integrity) el.integrity = String(opts.integrity);
+    if (opts.nonce) el.nonce = String(opts.nonce);
+  }
+  document.head.appendChild(el);
+}
+
+export function preinit(href, opts) {
+  if (!href || !opts || typeof document === "undefined" || !document.head) return;
+  if (opts.as === "style") {
+    const key = "style|" + href;
+    if (_hoistedStyles.has(key)) return;
+    const el = document.createElement("link");
+    el.rel = "stylesheet";
+    el.href = String(href);
+    if (opts.crossOrigin != null) el.setAttribute("crossorigin", String(opts.crossOrigin));
+    if (opts.integrity) el.integrity = String(opts.integrity);
+    if (opts.nonce) el.nonce = String(opts.nonce);
+    if (opts.fetchPriority) el.setAttribute("fetchpriority", String(opts.fetchPriority));
+    _hoistedStyles.set(key, { el, count: 1, precedence: opts.precedence || "default" });
+    _insertByPrecedence(el, opts.precedence || "default");
+  } else if (opts.as === "script") {
+    const src = String(href);
+    if (_loadedAsyncScripts.has(src)) return;
+    _loadedAsyncScripts.add(src);
+    const el = document.createElement("script");
+    el.async = true;
+    el.src = src;
+    if (opts.crossOrigin != null) el.setAttribute("crossorigin", String(opts.crossOrigin));
+    if (opts.integrity) el.integrity = String(opts.integrity);
+    if (opts.nonce) el.nonce = String(opts.nonce);
+    if (opts.fetchPriority) el.setAttribute("fetchpriority", String(opts.fetchPriority));
+    document.head.appendChild(el);
+  }
+}
+
+export function preinitModule(href, opts) {
+  if (!href || typeof document === "undefined" || !document.head) return;
+  const src = String(href);
+  if (_loadedAsyncScripts.has(src)) return;
+  _loadedAsyncScripts.add(src);
+  const el = document.createElement("script");
+  el.type = "module";
+  el.async = true;
+  el.src = src;
+  if (opts) {
+    if (opts.crossOrigin != null) el.setAttribute("crossorigin", String(opts.crossOrigin));
+    if (opts.integrity) el.integrity = String(opts.integrity);
+    if (opts.nonce) el.nonce = String(opts.nonce);
+  }
+  document.head.appendChild(el);
+}
+
+// Hoists `<title>`, `<meta>`, `<link>` (including stylesheet `precedence`), `<style href precedence>`,
+// and `<script async src>` from component subtrees into `document.head` with deduplication & cleanup.
+export function $hoistHead(el) {
+  if (!el || typeof document === "undefined" || !document.head) return null;
+  const tag = el.tagName;
+  if (el.hasAttribute && el.hasAttribute("itemprop")) return null;
+  if (tag === "TITLE") {
+    document.head.appendChild(el);
+    return () => { if (el.parentNode) el.remove(); };
+  }
+  if (tag === "META") {
+    document.head.appendChild(el);
+    return () => { if (el.parentNode) el.remove(); };
+  }
+  if (tag === "LINK") {
+    const rel = (el.getAttribute("rel") || "").toLowerCase();
+    const href = el.getAttribute("href") || "";
+    const prec = el.getAttribute("precedence");
+    if (rel === "stylesheet" && prec != null && href) {
+      const key = "style|" + href;
+      const existing = _hoistedStyles.get(key);
+      if (existing) {
+        existing.count++;
+        if (el.parentNode) el.remove();
+        return () => {
+          if (--existing.count <= 0) {
+            _hoistedStyles.delete(key);
+            if (existing.el.parentNode) existing.el.remove();
+          }
+        };
+      }
+      el.removeAttribute("precedence");
+      _hoistedStyles.set(key, { el, count: 1, precedence: prec });
+      _insertByPrecedence(el, prec);
+      return () => {
+        const cur = _hoistedStyles.get(key);
+        if (cur && --cur.count <= 0) {
+          _hoistedStyles.delete(key);
+          if (cur.el.parentNode) cur.el.remove();
+        }
+      };
+    }
+    document.head.appendChild(el);
+    return () => { if (el.parentNode) el.remove(); };
+  }
+  if (tag === "STYLE") {
+    const href = el.getAttribute("href");
+    const prec = el.getAttribute("precedence");
+    if (href && prec != null) {
+      const key = "inline-style|" + href;
+      const existing = _hoistedStyles.get(key);
+      if (existing) {
+        existing.count++;
+        if (el.parentNode) el.remove();
+        return () => {
+          if (--existing.count <= 0) {
+            _hoistedStyles.delete(key);
+            if (existing.el.parentNode) existing.el.remove();
+          }
+        };
+      }
+      el.removeAttribute("precedence");
+      _hoistedStyles.set(key, { el, count: 1, precedence: prec });
+      _insertByPrecedence(el, prec);
+      return () => {
+        const cur = _hoistedStyles.get(key);
+        if (cur && --cur.count <= 0) {
+          _hoistedStyles.delete(key);
+          if (cur.el.parentNode) cur.el.remove();
+        }
+      };
+    }
+    return null;
+  }
+  if (tag === "SCRIPT") {
+    const src = el.getAttribute("src");
+    if (src && (el.async || el.hasAttribute("async"))) {
+      if (_loadedAsyncScripts.has(src)) {
+        if (el.parentNode) el.remove();
+        return null;
+      }
+      _loadedAsyncScripts.add(src);
+      document.head.appendChild(el);
+      return null;
+    }
+    return null;
+  }
+  return null;
+}
+
 export async function hydrateStaticIslands(root, islands) {
   if (!root || !islands || typeof document === "undefined") return () => {};
   const disposers = [];

@@ -26,6 +26,12 @@ type Result struct {
 // through lowering so strict `tsgo` checking validates the exact emitted `.ts` with zero false positives.
 // Zero regexes, zero manual lexers/scanners, zero line-based heuristics.
 func CompileFile(filename string, src string) Result {
+	return CompileFileWithHooks(filename, src, nil)
+}
+
+// CompileFileWithHooks transforms a Next.js TS/TSX/JS/JSX file with optional cross-file
+// exported custom hook definitions resolved from local project imports.
+func CompileFileWithHooks(filename string, src string, externalHooks map[string]*tsshim.CustomHookDef) Result {
 	res := Result{}
 	ext := strings.ToLower(filepath.Ext(filename))
 	isJSXFile := ext == ".tsx" || ext == ".jsx"
@@ -124,16 +130,26 @@ func CompileFile(filename string, src string) Result {
 		sf = tsshim.ParseFile(filename, code)
 	}
 
-	// Check for unsupported React APIs via AST call expressions.
-	tsshim.ForEachNode(sf.AsNode(), func(n *tsshim.Node) bool {
-		if n.Kind == tsshim.KindCallExpression {
-			callee := tsshim.UnwrapParens(n.AsCallExpression().Expression)
-			if callee != nil && callee.Kind == tsshim.KindIdentifier && callee.Text() == "flushSync" {
-				res.Diagnostics = append(res.Diagnostics, diagError("NN-E001", filename, 0, "unsupported React API %q in v0.1 compiler", "flushSync"))
-			}
-		}
-		return true
-	})
+	// Hygienically inline eligible same-file and cross-file custom hooks into component bodies
+	// so their built-in hooks fuse directly into the caller's Bitmask AOT frame (zero Compat bailout).
+	if inlined, changed := InlineCustomHooksWithExternal(filename, code, externalHooks); changed {
+		code = inlined
+		sf = tsshim.ParseFile(filename, code)
+	}
+
+	// Normalize trailing early conditional returns (`if (c) return <A />; return <B />;`)
+	// into a single ternary return so guarded components compile to Pure Bitmask AOT.
+	if normalized, changed := tsshim.NormalizeEarlyReturns(filename, code); changed {
+		code = normalized
+		sf = tsshim.ParseFile(filename, code)
+	}
+
+	// Lower AST-proven `use(Ctx)` (both top-level and conditional ternary) into `useContext(Ctx)`
+	// so Context readers compile to Pure Bitmask AOT while `use(Promise)` stays safely in Compat.
+	if normalized, changed := tsshim.NormalizeProvenUseContext(filename, code); changed {
+		code = normalized
+		sf = tsshim.ParseFile(filename, code)
+	}
 
 	var hoistedTemplates []string
 	var out strings.Builder
@@ -151,9 +167,9 @@ func CompileFile(filename string, src string) Result {
 		}
 		body := code[fn.BodyStart+1 : fn.BodyEnd]
 		if !tsshim.IsPureAOTComponent(body) {
-			// Non-pure components (custom hooks, useContext, use(promise), useLayoutEffect,
-			// useSearchParams, or early conditional returns) run under react_compat's live
-			// `_currentInst` with in-place DOM morphing via `_nnH` (createElement).
+			// Non-pure components (un-inlined external custom hooks, use(promise), non-trailing
+			// early returns, or render-time throws) run under react_compat's live `_currentInst`
+			// with in-place DOM morphing via `_nnH` (createElement).
 			continue
 		}
 		if fn.IsConstArrow {
@@ -163,6 +179,9 @@ func CompileFile(filename string, src string) Result {
 			hasJSX := false
 			if hasRet {
 				_, _, hasJSX = parseJSX(retExpr)
+				if !hasJSX && isConditionalExpr(retExpr) {
+					hasJSX = true
+				}
 			}
 			if !hasJSX && len(tsshim.FindTopLevelHooks(body)) == 0 {
 				continue
@@ -699,6 +718,9 @@ func lowerComponentBody(body string, lctx *lowerContext, restProp string) string
 					}
 					if len(lctx.propBits) > 0 {
 						if pbit := lctx.allocPropBit(); pbit != 0 {
+							if lctx.propMemoMasks == nil {
+								lctx.propMemoMasks = map[string]int{}
+							}
 							lctx.propMemoMasks[name] = pbit
 						}
 					}
@@ -2141,8 +2163,9 @@ func lowerHookCall(h tsshim.HookCall, lctx *lowerContext) (string, bool) {
 			}
 			if isInsertion {
 				lctx.bit.mountInsertionEffects = append(lctx.bit.mountInsertionEffects, bitMountEffect{
-					decl: declBuf.String(),
-					call: mountCall,
+					decl:  declBuf.String(),
+					call:  mountCall,
+					clVar: clVar,
 				})
 				if stateMask != 0 || propMask != 0 {
 					lctx.bit.insertionEffects = append(lctx.bit.insertionEffects, bitEffect{
@@ -2156,8 +2179,9 @@ func lowerHookCall(h tsshim.HookCall, lctx *lowerContext) (string, bool) {
 				}
 			} else if isLayout {
 				lctx.bit.mountLayoutEffects = append(lctx.bit.mountLayoutEffects, bitMountEffect{
-					decl: declBuf.String(),
-					call: mountCall,
+					decl:  declBuf.String(),
+					call:  mountCall,
+					clVar: clVar,
 				})
 				if stateMask != 0 || propMask != 0 {
 					lctx.bit.layoutEffects = append(lctx.bit.layoutEffects, bitEffect{
@@ -2171,8 +2195,9 @@ func lowerHookCall(h tsshim.HookCall, lctx *lowerContext) (string, bool) {
 				}
 			} else {
 				lctx.bit.mountEffects = append(lctx.bit.mountEffects, bitMountEffect{
-					decl: declBuf.String(),
-					call: mountCall,
+					decl:  declBuf.String(),
+					call:  mountCall,
+					clVar: clVar,
 				})
 				if stateMask != 0 || propMask != 0 {
 					lctx.bit.effects = append(lctx.bit.effects, bitEffect{
@@ -2235,6 +2260,7 @@ func lowerReturnJSX(body string, lctx *lowerContext, skipDecls map[string]bool) 
 	}
 	node, _, ok := parseJSX(exprText)
 	rootVar := ""
+	rootReturnExpr := ""
 	if !ok {
 		trimmedRet := strings.TrimSpace(exprText)
 		isHeadless := trimmedRet == "null" || trimmedRet == "false" || trimmedRet == "undefined"
@@ -2242,6 +2268,9 @@ func lowerReturnJSX(body string, lctx *lowerContext, skipDecls map[string]bool) 
 		if isHeadless && hasBitWork {
 			rootVar = lctx.nextVar("e")
 			lctx.bindings = append(lctx.bindings, fmt.Sprintf("const %s: any = document.createComment('');", rootVar))
+		} else if aVar, curVar, okCond := lctx.emitRootConditional(trimmedRet); okCond {
+			rootVar = aVar
+			rootReturnExpr = fmt.Sprintf("[...%s, %s]", curVar, aVar)
 		} else {
 			if lctx.isBitMode() {
 				frameDecl = "let _d: number = 0; let _fl: () => void = () => {};\n"
@@ -2254,6 +2283,9 @@ func lowerReturnJSX(body string, lctx *lowerContext, skipDecls map[string]bool) 
 	} else {
 		rootVar = lctx.emitRoot(node)
 	}
+	if rootReturnExpr == "" {
+		rootReturnExpr = rootVar
+	}
 	if lctx.isBitMode() {
 		if len(lctx.bit.slots) > 0 {
 			frameDecl = "let _d: number = 0; let _fl!: () => void;\n"
@@ -2262,6 +2294,10 @@ func lowerReturnJSX(body string, lctx *lowerContext, skipDecls map[string]bool) 
 		}
 		if lctx.bit.hasDynSubs {
 			frameDecl += "const _ds: Array<[number, (_c?: number) => void]> = [];\n"
+		}
+		if lctx.bit.hasStateLayoutEffects() {
+			lctx.use("$ql")
+			frameDecl += "let _el: number = 0;\n"
 		}
 		if lctx.bit.hasStateEffects() {
 			frameDecl += "let _es: number = 0;\n"
@@ -2293,6 +2329,9 @@ func lowerReturnJSX(body string, lctx *lowerContext, skipDecls map[string]bool) 
 		for _, me := range lctx.bit.mountEffects {
 			// Hoist effect declarations above `_fl` / `_fle` so they can call `_ef$N()` cleanly.
 			setupParts = append(setupParts, me.decl)
+		}
+		if lctx.bit.hasStateLayoutEffects() {
+			setupParts = append(setupParts, lctx.bit.emitStateLayoutEffectsFlushFn())
 		}
 		if lctx.bit.hasStateEffects() {
 			setupParts = append(setupParts, lctx.bit.emitStateEffectsFlushFn())
@@ -2357,6 +2396,9 @@ func lowerReturnJSX(body string, lctx *lowerContext, skipDecls map[string]bool) 
 			setupParts = append(setupParts, fmt.Sprintf("%s.__nnLayoutDispose = (): void => { %s };", rootVar, strings.Join(lctx.bit.layoutDisposes, " ")))
 		}
 		dispBody := "_d = -1;"
+		if lctx.bit.hasDynSubs {
+			dispBody += " _ds.length = 0;"
+		}
 		if len(lctx.bit.refDisposes) > 0 {
 			dispBody += " " + strings.Join(lctx.bit.refDisposes, " ")
 		}
@@ -2364,40 +2406,94 @@ func lowerReturnJSX(body string, lctx *lowerContext, skipDecls map[string]bool) 
 			dispBody += " " + strings.Join(lctx.bit.disposes, " ")
 		}
 		setupParts = append(setupParts, fmt.Sprintf("%s.__nnDispose = (): void => { %s };", rootVar, dispBody))
-		if len(lctx.bit.mountEffects) > 0 {
-			lctx.use("$qp")
-			var calls []string
-			for _, me := range lctx.bit.mountEffects {
-				calls = append(calls, me.call)
+		var effCalls, insCalls, layCalls []string
+		for _, me := range lctx.bit.mountEffects {
+			if me.call != "" {
+				effCalls = append(effCalls, me.call)
 			}
+		}
+		for _, me := range lctx.bit.mountInsertionEffects {
+			if me.call != "" {
+				insCalls = append(insCalls, me.call)
+			}
+		}
+		for _, me := range lctx.bit.mountLayoutEffects {
+			if me.call != "" {
+				layCalls = append(layCalls, me.call)
+			}
+		}
+		hasAnyLifecycle := len(effCalls) > 0 || len(insCalls) > 0 || len(layCalls) > 0
+		if hasAnyLifecycle {
+			lctx.use("$actHidden")
+			var suspParts []string
+			seenCl := map[string]bool{}
+			addSuspCl := func(cv string) {
+				if cv != "" && !seenCl[cv] {
+					seenCl[cv] = true
+					suspParts = append(suspParts, fmt.Sprintf("if (typeof %s === 'function') { try { %s(); } catch {} %s = null; }", cv, cv, cv))
+				}
+			}
+			for _, me := range lctx.bit.mountLayoutEffects {
+				addSuspCl(me.clVar)
+			}
+			for _, ef := range lctx.bit.layoutEffects {
+				addSuspCl(ef.clVar)
+			}
+			for _, me := range lctx.bit.mountEffects {
+				addSuspCl(me.clVar)
+			}
+			for _, ef := range lctx.bit.effects {
+				addSuspCl(ef.clVar)
+			}
+			for _, me := range lctx.bit.mountInsertionEffects {
+				addSuspCl(me.clVar)
+			}
+			for _, ef := range lctx.bit.insertionEffects {
+				addSuspCl(ef.clVar)
+			}
+			if lctx.bit.hasStateEffects() {
+				suspParts = append(suspParts, "_es = 0;")
+			}
+			if lctx.bit.hasPropEffects() {
+				suspParts = append(suspParts, "_ep = 0;")
+			}
+			if len(suspParts) > 0 {
+				setupParts = append(setupParts, fmt.Sprintf("%s.__nnSuspend = (): void => { %s };", rootVar, strings.Join(suspParts, " ")))
+			}
+			var resParts []string
+			if len(insCalls) > 0 {
+				resParts = append(resParts, strings.Join(insCalls, " "))
+			}
+			if len(layCalls) > 0 {
+				lctx.use("$flSync")
+				resParts = append(resParts, strings.Join(layCalls, " ")+" $flSync();")
+			}
+			if len(effCalls) > 0 {
+				lctx.use("$qp")
+				clearEs := ""
+				if lctx.bit.hasStateEffects() {
+					clearEs = "_es = 0; "
+				}
+				resParts = append(resParts, fmt.Sprintf("$qp(() => { if (_d >= 0) { %s%s } });", clearEs, strings.Join(effCalls, " ")))
+			}
+			if len(resParts) > 0 {
+				setupParts = append(setupParts, fmt.Sprintf("%s.__nnResume = (): void => { if (_d < 0) return; %s };", rootVar, strings.Join(resParts, " ")))
+			}
+		}
+		if len(effCalls) > 0 {
+			lctx.use("$qp")
 			clearEs := ""
 			if lctx.bit.hasStateEffects() {
 				clearEs = "_es = 0; "
 			}
-			setupParts = append(setupParts, fmt.Sprintf("$qp(() => { if (_d >= 0) { %s%s } });", clearEs, strings.Join(calls, " ")))
+			setupParts = append(setupParts, fmt.Sprintf("if (!$actHidden()) $qp(() => { if (_d >= 0) { %s%s } });", clearEs, strings.Join(effCalls, " ")))
 		}
-		if len(lctx.bit.mountInsertionEffects) > 0 {
-			var insCalls []string
-			for _, me := range lctx.bit.mountInsertionEffects {
-				if me.call != "" {
-					insCalls = append(insCalls, me.call)
-				}
-			}
-			if len(insCalls) > 0 {
-				setupParts = append(setupParts, fmt.Sprintf("if (_d >= 0) { %s }", strings.Join(insCalls, " ")))
-			}
+		if len(insCalls) > 0 {
+			setupParts = append(setupParts, fmt.Sprintf("if (_d >= 0 && !$actHidden()) { %s }", strings.Join(insCalls, " ")))
 		}
-		if len(lctx.bit.mountLayoutEffects) > 0 {
-			var layCalls []string
-			for _, me := range lctx.bit.mountLayoutEffects {
-				if me.call != "" {
-					layCalls = append(layCalls, me.call)
-				}
-			}
-			if len(layCalls) > 0 {
-				lctx.use("$flSync")
-				setupParts = append(setupParts, fmt.Sprintf("if (_d >= 0) { %s $flSync(); }", strings.Join(layCalls, " ")))
-			}
+		if len(layCalls) > 0 {
+			lctx.use("$flSync")
+			setupParts = append(setupParts, fmt.Sprintf("if (_d >= 0 && !$actHidden()) { %s $flSync(); }", strings.Join(layCalls, " ")))
 		}
 	} else if len(lctx.effects) > 0 {
 		setupParts = append(setupParts, fmt.Sprintf("queueMicrotask(() => { if (!$._disposed) { %s } });", strings.Join(lctx.effects, "\n  ")))
@@ -2408,7 +2504,7 @@ func lowerReturnJSX(body string, lctx *lowerContext, skipDecls map[string]bool) 
 	// TypeScript/tsc AST — zero line splitting, zero heuristics, 100% scope-aware.
 	prefix := tsshim.RewriteBodyIdentifiers(body[:kwStart], rwSigs, lctx.memos, lctx.propsMap, lctx.propName, skipDecls, lctx.propKeys)
 
-	return fmt.Sprintf("%s%s\n  %s\n  return %s;\n", frameDecl, prefix, setup, rootVar)
+	return fmt.Sprintf("%s%s\n  %s\n  return %s;\n", frameDecl, prefix, setup, rootReturnExpr)
 }
 
 // parseComponentProps delegates destructured parameter parsing to the official TypeScript/tsc AST.

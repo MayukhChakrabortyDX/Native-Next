@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"strings"
 
@@ -23,6 +24,9 @@ func main() {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintln(os.Stderr, nccerr.FromPanic(r).Error())
+			if os.Getenv("NCC_VERBOSE") == "1" {
+				debug.PrintStack()
+			}
 			os.Exit(1)
 		}
 	}()

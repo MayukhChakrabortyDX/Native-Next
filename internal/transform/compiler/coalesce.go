@@ -19,7 +19,6 @@ type StaticComponent struct {
 	Name  string
 	Node  *jsxNode
 	Props map[string]string
-	Size  int
 	Uses  int
 }
 
@@ -89,7 +88,6 @@ func AnalyzeStaticComponents(sources map[string]string) map[string]*StaticCompon
 			Name:  comp.Name,
 			Node:  node,
 			Props: propsMap,
-			Size:  size,
 		}
 	}
 

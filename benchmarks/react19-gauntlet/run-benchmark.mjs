@@ -289,6 +289,66 @@ async function runSinglePass(debugPort, url) {
       return { wallMs, check: [actMid, fsMid, actFifo, fsEnd, useCtxVal, useOkVal, useErrVal].join("|") };
     })()`));
 
+    // Phase 5B: React 19.1/19.2 Features (AOT Custom Hooks, Early Returns, <Activity>, flushSync, formAction, RFR, Head Hoisting, Preload, Custom Elements, PureComponent)
+    phases.push(await evalPhase("5B. R19.2 Activity/Hooks/EarlyRet/DOM", `(async () => {
+      const t0 = performance.now();
+      document.getElementById("g-ch-flip").click();
+      document.getElementById("g-ch-inc").click();
+      await new Promise(r => queueMicrotask(r));
+      const chOut = (document.getElementById("g-ch-out")?.textContent || "").trim();
+
+      document.getElementById("g-er-full").click();
+      await new Promise(r => queueMicrotask(r));
+      document.getElementById("g-er-out").click();
+      await new Promise(r => queueMicrotask(r));
+      document.getElementById("g-er-hide").click();
+      await new Promise(r => queueMicrotask(r));
+      document.getElementById("g-er-full").click();
+      await new Promise(r => queueMicrotask(r));
+      const erOut = (document.getElementById("g-er-out")?.textContent || "").trim();
+
+      document.getElementById("g-act-inc").click();
+      const actInp = document.getElementById("g-act-input");
+      actInp.value = "kept";
+      document.getElementById("g-act-toggle").click();
+      await new Promise(r => setTimeout(r, 15));
+      const actHidden = getComputedStyle(document.getElementById("g-act-panel")).display;
+      document.getElementById("g-act-toggle").click();
+      await new Promise(r => setTimeout(r, 15));
+      const actShown = getComputedStyle(document.getElementById("g-act-panel")).display;
+      const actKept = (document.getElementById("g-act-count")?.textContent || "").trim() + ":" + actInp.value;
+
+      document.getElementById("g-sync-btn").click();
+      await new Promise(r => queueMicrotask(r));
+      const syncOut = (document.getElementById("g-sync-probe")?.textContent || "").trim();
+
+      const faInp = document.getElementById("g-fa-input");
+      faInp.value = "x1";
+      document.getElementById("g-fa-override").click();
+      await new Promise(r => setTimeout(r, 20));
+      const faOut = (document.getElementById("g-fa-res")?.textContent || "").trim() + ":" + faInp.value;
+
+      const rfrInp = document.getElementById("g-rfr-input");
+      rfrInp.value = "ed";
+      document.getElementById("g-rfr-btn").click();
+      await new Promise(r => setTimeout(r, 40));
+      const rfrOut = rfrInp.value;
+
+      const metaBefore = document.head.querySelectorAll('meta[name="g-hoisted-meta"]').length;
+      document.getElementById("g-preload-btn").click();
+      await new Promise(r => queueMicrotask(r));
+      const metaAfter = document.head.querySelectorAll('meta[name="g-hoisted-meta"]').length;
+      const preCnt = document.head.querySelectorAll('link[rel="preload"][href*="a.woff2"]').length;
+
+      document.getElementById("g-ce")?.dispatchEvent(new CustomEvent("Ping", { detail: "ok" }));
+      await new Promise(r => setTimeout(r, 15));
+      const ceOut = (document.getElementById("g-ce")?.textContent || "").trim() + ":" + (document.getElementById("g-ce-ev")?.textContent || "").trim();
+      const pureOut = (document.getElementById("g-pure-out")?.textContent || "").trim();
+
+      const wallMs = +(performance.now() - t0).toFixed(2);
+      return { wallMs, check: [chOut, erOut, actHidden, actShown, actKept, syncOut, faOut, rfrOut, metaBefore, metaAfter, preCnt, ceOut, pureOut].join("|") };
+    })()`));
+
     // Phase 6: Full Unmount & Cleanup Symmetry Verification
     phases.push(await evalPhase("6. Full Unmount & Cleanup Audit", `(async () => {
       const t0 = performance.now();

@@ -51,15 +51,14 @@ type lowerContext struct {
 	localVars     map[string]bool   // AST-declared local variables in enclosing scope (may hold string tags like `const Tag = "h2"`)
 	nodeID       *int
 	tmplID       *int
-	unrolled     int
-	idCounter    int
 	isSub        bool
 	file         string
 	diags        *[]Diagnostic
-	inReactive   bool
 	usesFrame    *bool
-	propDecls    *[]string // hoisted `let _p$N;` declarations so Suspense retries reuse prop objects (e.g. Promise seeds)
-	effects      []string  // post-DOM useEffect setups emitted after template cloning & ref assignment
+	propDecls     *[]string // hoisted `let _p$N;` declarations so Suspense retries reuse prop objects (e.g. Promise seeds)
+	effects       []string  // post-DOM useEffect setups emitted after template cloning & ref assignment
+	hoistDisposes []string  // $hoistHead cleanups for stateless AOT components
+	hasSubCleanup bool      // true if any non-root descendant in emitRoot can have refs/disposes/components
 }
 
 func (c *lowerContext) markFrame() {
@@ -191,7 +190,7 @@ func (c *lowerContext) emitRoot(n *jsxNode) string {
 				if c.isSub {
 					c.bit.hasDynSubs = true
 					c.bindings = append(c.bindings, fmt.Sprintf(
-						"const %s_e: [number, (_c?: number) => void] = [%d, %s]; _ds.push(%s_e); if (%s) { const _od = %s.__nnDispose; %s.__nnDispose = (): void => { const _di = _ds.indexOf(%s_e); if (_di >= 0) _ds.splice(_di, 1); if (typeof _od === 'function') _od(); }; }",
+						"const %s_e: [number, (_c?: number) => void] = [%d, %s]; _ds.push(%s_e); if (%s) { const _od = %s.__nnDispose; %s.__nnDispose = (): void => { const _di = _ds.indexOf(%s_e); if (_di >= 0) { const _dl = _ds.pop()!; if (_di < _ds.length) _ds[_di] = _dl; } if (typeof _od === 'function') _od(); }; }",
 						uVar, totalMask, uVar, uVar, rootVar, rootVar, rootVar, uVar,
 					))
 				} else {
@@ -206,6 +205,7 @@ func (c *lowerContext) emitRoot(n *jsxNode) string {
 	var htmlBuf strings.Builder
 	var walks []string
 	rootVar := c.nextVar("el")
+	c.hasSubCleanup = false
 	c.buildTemplate(n, &htmlBuf, rootVar, &walks, true)
 
 	// Bare SVG child tags (e.g. <defs>, <g>, <rect>, <pattern>, <linearGradient>) must be
@@ -233,6 +233,31 @@ func (c *lowerContext) emitRoot(n *jsxNode) string {
 		}
 	}
 	c.bindings = append(c.bindings, walks...)
+	if shouldHoistHead(n.tag, n.attrs) {
+		c.use("$hoistHead")
+		hcVar := c.nextVar("hc")
+		phVar := c.nextVar("ph")
+		disp := fmt.Sprintf("if (typeof %s === 'function') %s();", hcVar, hcVar)
+		c.bindings = append(c.bindings,
+			fmt.Sprintf("const %s = $hoistHead(%s);", hcVar, rootVar),
+			fmt.Sprintf("const %s: any = document.createComment('');", phVar),
+		)
+		if c.isBitMode() && !c.isSub {
+			c.bit.disposes = append(c.bit.disposes, disp)
+		} else {
+			c.bindings = append(c.bindings, fmt.Sprintf("%s.__nnDispose = (): void => { %s };", phVar, disp))
+		}
+		rootVar = phVar
+	}
+	if !c.isSub && !c.isBitMode() && len(c.hoistDisposes) > 0 {
+		c.bindings = append(c.bindings, fmt.Sprintf(
+			"{ const _od = %s.__nnDispose; %s.__nnDispose = (): void => { %s if (typeof _od === 'function') _od(); }; }",
+			rootVar, rootVar, strings.Join(c.hoistDisposes, " "),
+		))
+	}
+	if !c.hasSubCleanup && len(n.children) > 0 {
+		c.bindings = append(c.bindings, fmt.Sprintf("%s.__nnLeaf = 1;", rootVar))
+	}
 	return rootVar
 }
 
@@ -385,15 +410,23 @@ func (c *lowerContext) buildTemplate(n *jsxNode, htmlBuf *strings.Builder, elVar
 		}
 	}
 
-	// For `<form action={fn}>`, allocate a shared `$formCtx` cell so any child calling
-	// `useFormStatus()` subscribes to this form's live submission status.
+	// For `<form>`, allocate a shared `$formCtx` cell so any descendant calling
+	// `useFormStatus()` subscribes to live submission status from either `<form action={fn}>`
+	// or a descendant `<button formAction={fn}>`.
 	formCellVar := ""
 	if strings.EqualFold(n.tag, "form") {
+		c.use("$formCtx")
+		formCellVar = c.nextVar("fc")
+		*walks = append(*walks, fmt.Sprintf("const %s: any = { v: $formCtx._value, s: new Set() }; (%s as any).$$nnFormCell = %s; $formCtx._cellStack.push(%s);", formCellVar, elVar, formCellVar, formCellVar))
+	}
+
+	if !isRoot {
+		if shouldHoistHead(n.tag, n.attrs) {
+			c.hasSubCleanup = true
+		}
 		for _, a := range dynAttrs {
-			if a.name == "action" {
-				c.use("$formCtx")
-				formCellVar = c.nextVar("fc")
-				*walks = append(*walks, fmt.Sprintf("const %s: any = { v: $formCtx._value, s: new Set() }; $formCtx._cellStack.push(%s);", formCellVar, formCellVar))
+			if a.name == "ref" || a.isSpread {
+				c.hasSubCleanup = true
 				break
 			}
 		}
@@ -406,7 +439,7 @@ func (c *lowerContext) buildTemplate(n *jsxNode, htmlBuf *strings.Builder, elVar
 		// Fast path: if ALL children of this element are static text + coalescable reactive
 		// text expressions (e.g. `<p>This is a str {v1} {v2}</p>`), emit zero `<!>` markers
 		// and update the element's single native Text node via `el.textContent = \`...\``.
-		if len(n.children) > 0 && c.allCoalescableText(n.children) {
+		if formCellVar == "" && len(n.children) > 0 && c.allCoalescableText(n.children) {
 			htmlBuf.WriteString("</")
 			htmlBuf.WriteString(n.tag)
 			htmlBuf.WriteByte('>')
@@ -414,34 +447,31 @@ func (c *lowerContext) buildTemplate(n *jsxNode, htmlBuf *strings.Builder, elVar
 			for _, a := range dynAttrs {
 				c.emitDynamicAttr(elVar, n.tag, n.attrs, a, walks)
 			}
-			_ = isRoot
 			return
 		}
 
 		// Anchorless single-child container fast-path: when an element's ONLY child is a single
 		// dynamic expression (loop, conditional, reactive value, or static slot) with zero
 		// adjacent siblings, emit NO `<!>` comment node — bind directly to the container element!
-		if len(n.children) == 1 && n.children[0].isExpr {
+		if formCellVar == "" && len(n.children) == 1 && n.children[0].isExpr {
 			ch := n.children[0]
 			if _, ok := c.tryUnrollStaticMap(ch.expr, htmlBuf); ok {
-				c.unrolled++
 				htmlBuf.WriteString("</")
 				htmlBuf.WriteString(n.tag)
 				htmlBuf.WriteByte('>')
 				for _, a := range dynAttrs {
 					c.emitDynamicAttr(elVar, n.tag, n.attrs, a, walks)
 				}
-				_ = isRoot
 				return
 			}
 			htmlBuf.WriteString("</")
 			htmlBuf.WriteString(n.tag)
 			htmlBuf.WriteByte('>')
+			c.hasSubCleanup = true
 			c.emitDynamicChild(elVar, ch.expr, walks, anchorContainerSole, false)
 			for _, a := range dynAttrs {
 				c.emitDynamicAttr(elVar, n.tag, n.attrs, a, walks)
 			}
-			_ = isRoot
 			return
 		}
 
@@ -547,7 +577,6 @@ func (c *lowerContext) buildTemplate(n *jsxNode, htmlBuf *strings.Builder, elVar
 				if sl.node.isExpr {
 					// Compile-time static loop unrolling: lay non-state .map() directly inside <template>!
 					if nEmitted, ok := c.tryUnrollStaticMap(sl.node.expr, htmlBuf); ok {
-						c.unrolled++
 						sl.isDynamic = false
 						sl.node = &jsxNode{isText: true}
 						for k := 0; k < nEmitted; k++ {
@@ -610,6 +639,7 @@ func (c *lowerContext) buildTemplate(n *jsxNode, htmlBuf *strings.Builder, elVar
 				*walks = append(*walks, fmt.Sprintf("const %s: Text = document.createTextNode(\"\"); %s.replaceWith(%s);", txtVar, sl.domVar, txtVar))
 				c.emitCoalescedTextBinding(txtVar+".data", sl.coalescedRun, walks)
 			} else if sl.isDynamic {
+				c.hasSubCleanup = true
 				targetVar := sl.domVar
 				if sl.anchorMode == anchorContainerSole || sl.anchorMode == anchorContainerEnd {
 					targetVar = elVar
@@ -756,9 +786,58 @@ func (c *lowerContext) buildTemplate(n *jsxNode, htmlBuf *strings.Builder, elVar
 			}
 			continue
 		}
+		if !isRoot && (a.name == "ref" || a.isSpread) {
+			c.hasSubCleanup = true
+		}
 		c.emitDynamicAttr(elVar, n.tag, n.attrs, a, walks)
 	}
-	_ = isRoot
+	if !isRoot && shouldHoistHead(n.tag, n.attrs) {
+		c.hasSubCleanup = true
+		c.use("$hoistHead")
+		hcVar := c.nextVar("hc")
+		*walks = append(*walks, fmt.Sprintf("const %s = $hoistHead(%s);", hcVar, elVar))
+		disp := fmt.Sprintf("if (typeof %s === 'function') %s();", hcVar, hcVar)
+		if c.isBitMode() && !c.isSub {
+			c.bit.disposes = append(c.bit.disposes, disp)
+		} else if !c.isSub {
+			c.hoistDisposes = append(c.hoistDisposes, disp)
+		} else {
+			c.use("onCleanup")
+			*walks = append(*walks, fmt.Sprintf("onCleanup(() => { %s });", disp))
+		}
+	}
+}
+
+func shouldHoistHead(tag string, attrs []jsxAttr) bool {
+	t := strings.ToLower(tag)
+	if t != "title" && t != "meta" && t != "link" && t != "style" && t != "script" {
+		return false
+	}
+	hasHref := false
+	hasPrec := false
+	hasAsync := false
+	hasSrc := false
+	for _, a := range attrs {
+		switch a.name {
+		case "itemProp", "itemprop":
+			return false
+		case "href":
+			hasHref = true
+		case "precedence":
+			hasPrec = true
+		case "async":
+			hasAsync = true
+		case "src":
+			hasSrc = true
+		}
+	}
+	if t == "style" {
+		return hasHref && hasPrec
+	}
+	if t == "script" {
+		return hasAsync && hasSrc
+	}
+	return true
 }
 
 func (c *lowerContext) isCoalescableTextExpr(rawExpr string) bool {
@@ -794,29 +873,62 @@ func escapeTemplateChunk(s string) string {
 	return s
 }
 
+func isStringOrTemplateLit(s string) bool {
+	s = strings.TrimSpace(s)
+	if len(s) < 2 {
+		return false
+	}
+	return (s[0] == '`' && s[len(s)-1] == '`') ||
+		(s[0] == '"' && s[len(s)-1] == '"') ||
+		(s[0] == '\'' && s[len(s)-1] == '\'')
+}
+
 func (c *lowerContext) emitCoalescedTextBinding(targetLHS string, run []*jsxNode, walks *[]string) {
-	var tmpl strings.Builder
-	tmpl.WriteByte('`')
 	seenDep := map[string]bool{}
 	var deps []string
-	for _, ch := range run {
-		if ch.isText {
-			tmpl.WriteString(escapeTemplateChunk(ch.text))
-		} else if ch.isExpr {
-			rewritten := c.rewriteExpr(ch.expr)
-			tmpl.WriteString("${(")
-			tmpl.WriteString(rewritten)
-			tmpl.WriteString(") ?? \"\"}")
-			for _, d := range c.collectDeps(ch.expr) {
-				if !seenDep[d] {
-					seenDep[d] = true
-					deps = append(deps, d)
+	var rhs string
+	if len(run) == 1 && run[0].isExpr {
+		rewritten := c.rewriteExpr(run[0].expr)
+		for _, d := range c.collectDeps(run[0].expr) {
+			if !seenDep[d] {
+				seenDep[d] = true
+				deps = append(deps, d)
+			}
+		}
+		if isStringOrTemplateLit(rewritten) {
+			rhs = rewritten
+		} else {
+			rhs = fmt.Sprintf("`${(%s) ?? \"\"}`", rewritten)
+		}
+	} else {
+		var tmpl strings.Builder
+		tmpl.WriteByte('`')
+		for _, ch := range run {
+			if ch.isText {
+				tmpl.WriteString(escapeTemplateChunk(ch.text))
+			} else if ch.isExpr {
+				rewritten := c.rewriteExpr(ch.expr)
+				if isStringOrTemplateLit(rewritten) {
+					tmpl.WriteString("${")
+					tmpl.WriteString(rewritten)
+					tmpl.WriteByte('}')
+				} else {
+					tmpl.WriteString("${(")
+					tmpl.WriteString(rewritten)
+					tmpl.WriteString(") ?? \"\"}")
+				}
+				for _, d := range c.collectDeps(ch.expr) {
+					if !seenDep[d] {
+						seenDep[d] = true
+						deps = append(deps, d)
+					}
 				}
 			}
 		}
+		tmpl.WriteByte('`')
+		rhs = tmpl.String()
 	}
-	tmpl.WriteByte('`')
-	assign := fmt.Sprintf("%s = %s;", targetLHS, tmpl.String())
+	assign := fmt.Sprintf("%s = %s;", targetLHS, rhs)
 	hasTree, boxDeps := c.hasTreeDeps(deps)
 	if c.isBitMode() && hasTree {
 		c.emitBitWatch(deps, assign, walks)
@@ -948,6 +1060,30 @@ func (c *lowerContext) emitDynamicAttr(elVar, tag string, attrs []jsxAttr, a jsx
 		*walks = append(*walks, fmt.Sprintf("spread(%s, () => (%s));", elVar, c.rewriteExpr(a.expr)))
 		return
 	}
+	if a.name == "formAction" && (strings.EqualFold(tag, "button") || strings.EqualFold(tag, "input")) {
+		c.use("$formBtnAct")
+		rewritten := c.rewriteExpr(a.expr)
+		applyBtnAct := fmt.Sprintf("$formBtnAct(%s, %s);", elVar, rewritten)
+		deps := c.collectDeps(a.expr)
+		if len(deps) > 0 {
+			hasTree, boxDeps := c.hasTreeDeps(deps)
+			if c.isBitMode() && hasTree {
+				c.emitBitWatch(deps, applyBtnAct, walks)
+			} else if hasTree && len(boxDeps) == 0 {
+				c.markFrame()
+				c.use("$w")
+				*walks = append(*walks, fmt.Sprintf("$w($, () => { %s });", applyBtnAct))
+			} else {
+				*walks = append(*walks, applyBtnAct)
+			}
+		} else if pm := c.propMaskForExpr(a.expr); !c.isSub && pm > 0 {
+			*walks = append(*walks, applyBtnAct)
+			c.propUpdates = append(c.propUpdates, bitUpdate{mask: pm, body: applyBtnAct})
+		} else {
+			*walks = append(*walks, applyBtnAct)
+		}
+		return
+	}
 	if a.name == "ref" {
 		raw := strings.TrimSpace(a.expr)
 		if c.isBitMode() && !c.isSub && c.refs[raw] {
@@ -1041,8 +1177,13 @@ func (c *lowerContext) emitDynamicAttr(elVar, tag string, attrs []jsxAttr, a jsx
 			capture = true
 			rawName = rawName[:len(rawName)-len("Capture")]
 		}
+		isCustomEl := strings.Contains(tag, "-")
 		ev := strings.ToLower(rawName)
-		if ev == "change" && !usesNativeChangeEvent(tag, attrs) {
+		if isCustomEl {
+			if ev != "click" && ev != "input" && ev != "change" && ev != "focus" && ev != "blur" {
+				ev = rawName
+			}
+		} else if ev == "change" && !usesNativeChangeEvent(tag, attrs) {
 			ev = "input"
 		} else if ev == "doubleclick" {
 			ev = "dblclick"
@@ -1057,7 +1198,7 @@ func (c *lowerContext) emitDynamicAttr(elVar, tag string, attrs []jsxAttr, a jsx
 			} else {
 				*walks = append(*walks, fmt.Sprintf("%s.addEventListener(%q, %s, true);", elVar, ev, rewrittenEv))
 			}
-		} else if isDelegatedEvent(ev) {
+		} else if !isCustomEl && isDelegatedEvent(ev) {
 			// Single-handler root event delegation: store directly on DOM node as `el.$$<ev>`.
 			if isReactiveEvRef {
 				setEv := fmt.Sprintf("%s.$$%s = %s;", elVar, ev, rewrittenEv)
@@ -1176,7 +1317,18 @@ func (c *lowerContext) emitDynamicAttr(elVar, tag string, attrs []jsxAttr, a jsx
 		return
 	}
 	attrName := htmlAttrName(a.name)
-	attrBody := fmt.Sprintf("const _v: any = (%s); if (_v == null || _v === false) %s.removeAttribute(%q); else %s.setAttribute(%q, _v === true ? '' : String(_v));", rewritten, elVar, attrName, elVar, attrName)
+	isReactiveAttr := len(deps) > 0 || (!c.isSub && c.propMaskForExpr(a.expr) > 0)
+	var attrBody string
+	if strings.Contains(tag, "-") && a.name != "className" && a.name != "class" && a.name != "htmlFor" {
+		c.use("$cprop")
+		attrBody = fmt.Sprintf("$cprop(%s, %q, %s);", elVar, a.name, rewritten)
+	} else if isReactiveAttr {
+		paVar := c.nextVar("pa")
+		*walks = append(*walks, fmt.Sprintf("let %s: any;", paVar))
+		attrBody = fmt.Sprintf("const _v: any = (%s); if (_v !== %s) { %s = _v; if (_v == null || _v === false) %s.removeAttribute(%q); else %s.setAttribute(%q, _v === true ? '' : String(_v)); }", rewritten, paVar, paVar, elVar, attrName, elVar, attrName)
+	} else {
+		attrBody = fmt.Sprintf("const _v: any = (%s); if (_v == null || _v === false) %s.removeAttribute(%q); else %s.setAttribute(%q, _v === true ? '' : String(_v));", rewritten, elVar, attrName, elVar, attrName)
+	}
 	if len(deps) > 0 {
 		hasTree, boxDeps := c.hasTreeDeps(deps)
 		if c.isBitMode() && hasTree {
@@ -1244,11 +1396,9 @@ func (c *lowerContext) tryLowerMap(anchorVar, expr string, anchorMode int) (stri
 	}
 
 	// Rewrite key expression via official AST so bare `item` -> `_raw` and `idx` -> `_j` cleanly.
-	keySigMap := map[string]string{}
 	keyOnRaw := tsshim.RewriteExprIdentifiers(keyExpr, map[string]string{itemName: "", idxName: ""}, nil, nil, "")
 	keyOnRaw = strings.ReplaceAll(keyOnRaw, itemName+".v", "_raw")
 	keyOnRaw = strings.ReplaceAll(keyOnRaw, idxName+".v", "_j")
-	_ = keySigMap
 
 	// Lower item JSX inside a nested context where itemName/idxName are signals.
 	// Disable propDecls hoisting so .map() iterations never share a cached props object.
@@ -1266,15 +1416,24 @@ func (c *lowerContext) tryLowerMap(anchorVar, expr string, anchorMode int) (stri
 	uVar := c.nextVar("u")
 	entriesVar := c.nextVar("e")
 
+	subBindingsStr := strings.Join(sub.bindings, " ")
+	usesIdx := strings.Contains(subBindingsStr, idxName+".v") || strings.Contains(subBindingsStr, idxName+".s") || strings.Contains(itemRoot, idxName+".v")
+
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("let %s: any[] = []; const %s_pm = new Map<any, any>(); const %s_sn = new Set<any>();\n", entriesVar, uVar, uVar))
-	b.WriteString(fmt.Sprintf("const _mk%s = (_raw: any, _j: number): any => { const %s: { v: any; s: Set<() => void> } = { v: _raw, s: new Set() }; const %s: { v: number; s: Set<() => void> } = { v: _j, s: new Set() }; const _key = (%s); %s; let _rn: any = %s; while (_rn && _rn.$$nn) _rn = _rn.__nnRender(); return { k: _key, n: _rn, it: %s, ix: %s }; };\n",
-		uVar, itemName, idxName, keyOnRaw, strings.Join(sub.bindings, " "), itemRoot, itemName, idxName))
+	if usesIdx {
+		b.WriteString(fmt.Sprintf("const _mk%s = (_raw: any, _j: number): any => { const %s: { v: any; s: Set<() => void> } = { v: _raw, s: new Set() }; const %s: { v: number; s: Set<() => void> } = { v: _j, s: new Set() }; const _key = (%s); %s; let _rn: any = %s; while (_rn && _rn.$$nn) _rn = _rn.__nnRender(); return { k: _key, n: _rn, it: %s, ix: %s }; };\n",
+			uVar, itemName, idxName, keyOnRaw, subBindingsStr, itemRoot, itemName, idxName))
+	} else {
+		b.WriteString(fmt.Sprintf("const _mk%s = (_raw: any, _j: number): any => { const %s: { v: any; s: Set<() => void> } = { v: _raw, s: new Set() }; const _key = (%s); %s; let _rn: any = %s; while (_rn && _rn.$$nn) _rn = _rn.__nnRender(); return { k: _key, n: _rn, it: %s }; };\n",
+			uVar, itemName, keyOnRaw, subBindingsStr, itemRoot, itemName))
+	}
 	b.WriteString(fmt.Sprintf("const %s = (_cm?: number): void => {\n", uVar))
 	c.use("$unmount")
 	b.WriteString(fmt.Sprintf("  const _list: any[] = (%s) || [];\n", arrRewritten))
 	if anchorMode == anchorContainerSole {
-		b.WriteString(fmt.Sprintf("  if (_list.length === 0) { for (let _k = 0; _k < %s.length; _k++) $unmount(%s[_k].n); if (%s.length > 0) %s.textContent = ''; %s = []; return; }\n", entriesVar, entriesVar, entriesVar, anchorVar, entriesVar))
+		c.use("$dispose")
+		b.WriteString(fmt.Sprintf("  if (_list.length === 0) { for (let _k = 0; _k < %s.length; _k++) $dispose(%s[_k].n); if (%s.length > 0) %s.textContent = ''; %s = []; return; }\n", entriesVar, entriesVar, entriesVar, anchorVar, entriesVar))
 	}
 	b.WriteString(fmt.Sprintf("  %s_pm.clear(); %s_sn.clear();\n  for (let _k = 0; _k < %s.length; _k++) %s_pm.set(%s[_k].k, %s[_k]);\n", uVar, uVar, entriesVar, uVar, entriesVar, entriesVar))
 	b.WriteString("  const _next: any[] = new Array(_list.length); let _dirty: Set<() => void> | null = null; let _reused = 0;\n")
@@ -1282,12 +1441,17 @@ func (c *lowerContext) tryLowerMap(anchorVar, expr string, anchorMode int) (stri
 	b.WriteString("    const _raw = _list[_j];\n")
 	b.WriteString(fmt.Sprintf("    const _key = (%s); %s_sn.add(_key);\n", keyOnRaw, uVar))
 	b.WriteString(fmt.Sprintf("    let _en = %s_pm.get(_key);\n", uVar))
-	b.WriteString("    if (_en) { _reused++; if (!Object.is(_en.it.v, _raw)) { _en.it.v = _raw; if (_en.it.s.size > 0) { if (!_dirty) _dirty = new Set(); for (const _f of _en.it.s) _dirty.add(_f); } } if (_en.ix.v !== _j) { _en.ix.v = _j; if (_en.ix.s.size > 0) { if (!_dirty) _dirty = new Set(); for (const _f of _en.ix.s) _dirty.add(_f); } } }\n")
+	if usesIdx {
+		b.WriteString("    if (_en) { _reused++; if (!Object.is(_en.it.v, _raw)) { _en.it.v = _raw; if (_en.it.s.size > 0) { if (!_dirty) _dirty = new Set(); for (const _f of _en.it.s) _dirty.add(_f); } } if (_en.ix.v !== _j) { _en.ix.v = _j; if (_en.ix.s.size > 0) { if (!_dirty) _dirty = new Set(); for (const _f of _en.ix.s) _dirty.add(_f); } } }\n")
+	} else {
+		b.WriteString("    if (_en) { _reused++; if (!Object.is(_en.it.v, _raw)) { _en.it.v = _raw; if (_en.it.s.size > 0) { if (!_dirty) _dirty = new Set(); for (const _f of _en.it.s) _dirty.add(_f); } } }\n")
+	}
 	b.WriteString(fmt.Sprintf("    else { _en = _mk%s(_raw, _j); }\n", uVar))
 	b.WriteString("    _next[_j] = _en;\n  }\n")
 	b.WriteString("  if (_dirty) { for (const _f of _dirty) _f(); }\n")
 	if anchorMode == anchorContainerSole {
-		b.WriteString(fmt.Sprintf("  if (_reused === 0 && _next.length <= 8192) { for (let _k = 0; _k < %s.length; _k++) $unmount(%s[_k].n); %s.replaceChildren(..._next.map((_x: any) => _x.n)); %s = _next; %s_pm.clear(); %s_sn.clear(); return; }\n", entriesVar, entriesVar, anchorVar, entriesVar, uVar, uVar))
+		c.use("$dispose")
+		b.WriteString(fmt.Sprintf("  if (_reused === 0 && _next.length <= 8192) { for (let _k = 0; _k < %s.length; _k++) $dispose(%s[_k].n); %s.replaceChildren(..._next.map((_x: any) => _x.n)); %s = _next; %s_pm.clear(); %s_sn.clear(); return; }\n", entriesVar, entriesVar, anchorVar, entriesVar, uVar, uVar))
 	} else if anchorMode == anchorContainerEnd {
 		b.WriteString(fmt.Sprintf("  if (%s.length === 0 && _next.length > 0 && _next.length <= 8192) { %s.append(..._next.map((_x: any) => _x.n)); %s = _next; %s_pm.clear(); %s_sn.clear(); return; }\n", entriesVar, anchorVar, entriesVar, uVar, uVar))
 	} else {
@@ -1315,7 +1479,7 @@ func (c *lowerContext) tryLowerMap(anchorVar, expr string, anchorMode int) (stri
 			if c.isSub {
 				c.bit.hasDynSubs = true
 				c.use("onCleanup")
-				b.WriteString(fmt.Sprintf("const %s_e: [number, (_c?: number) => void] = [%d, %s]; _ds.push(%s_e); onCleanup(() => { const _di = _ds.indexOf(%s_e); if (_di >= 0) _ds.splice(_di, 1); });\n", uVar, mask, uVar, uVar, uVar))
+				b.WriteString(fmt.Sprintf("const %s_e: [number, (_c?: number) => void] = [%d, %s]; _ds.push(%s_e); onCleanup(() => { const _di = _ds.indexOf(%s_e); if (_di >= 0) { const _dl = _ds.pop()!; if (_di < _ds.length) _ds[_di] = _dl; } });\n", uVar, mask, uVar, uVar, uVar))
 			} else {
 				c.bit.domUpdates = append(c.bit.domUpdates, bitUpdate{mask: mask, fn: uVar})
 			}
@@ -1339,6 +1503,111 @@ func isConditionalExpr(expr string) bool {
 	}
 	_, _, _, ok := tsshim.ParseTernary(expr)
 	return ok
+}
+
+// emitRootConditional lowers a root-level conditional/ternary return (including normalized
+// early-return guard chains `if (c1) return e1; if (c2) return e2; return e3;`) into a
+// Bitmask AOT branch switcher anchored on a single comment node `anchorVar` and returning
+// `[...curNodesVar, anchorVar]`.
+func (c *lowerContext) emitRootConditional(expr string) (anchorVar string, curNodesVar string, ok bool) {
+	type condBranch struct {
+		cond string // "" for final else branch
+		expr string
+	}
+	var branches []condBranch
+	cur := strings.TrimSpace(expr)
+	for len(branches) < 16 {
+		if condExpr, rhs, isAnd := tsshim.ParseLogicalAnd(cur); isAnd {
+			branches = append(branches, condBranch{cond: condExpr, expr: rhs})
+			branches = append(branches, condBranch{cond: "", expr: "null"})
+			break
+		}
+		if condExpr, consExpr, altExpr, isTern := tsshim.ParseTernary(cur); isTern {
+			branches = append(branches, condBranch{cond: condExpr, expr: consExpr})
+			cur = strings.TrimSpace(altExpr)
+			continue
+		}
+		if len(branches) == 0 {
+			return "", "", false
+		}
+		branches = append(branches, condBranch{cond: "", expr: cur})
+		break
+	}
+	if len(branches) < 2 {
+		return "", "", false
+	}
+
+	c.use("toNodes")
+	c.use("untrack")
+	c.use("$unmount")
+
+	anchorVar = c.nextVar("a")
+	curNodesVar = c.nextVar("rn")
+	branchVar := c.nextVar("br")
+	uVar := c.nextVar("u")
+
+	var condDeps []string
+	seenDep := map[string]bool{}
+	var condChain strings.Builder
+	propMask := 0
+	for i, br := range branches {
+		if br.cond == "" {
+			fmt.Fprintf(&condChain, "%d", i)
+			continue
+		}
+		for _, d := range c.collectDeps(br.cond) {
+			if !seenDep[d] {
+				seenDep[d] = true
+				condDeps = append(condDeps, d)
+			}
+		}
+		propMask |= c.propMaskForExpr(br.cond)
+		fmt.Fprintf(&condChain, "(%s) ? %d : ", c.rewriteExpr(br.cond), i)
+	}
+
+	var casesBuf strings.Builder
+	for i, br := range branches {
+		trimmed := strings.TrimSpace(br.expr)
+		if trimmed == "null" || trimmed == "false" || trimmed == "undefined" {
+			continue
+		}
+		if node, _, isJSX := parseJSX(trimmed); isJSX {
+			sub := c.childContext()
+			rv := sub.emitRoot(node)
+			c.templates = append(c.templates, sub.templates...)
+			fmt.Fprintf(&casesBuf, "    case %d: { %s _val = %s; break; }\n", i, strings.Join(sub.bindings, " "), rv)
+		} else {
+			fmt.Fprintf(&casesBuf, "    case %d: { _val = (%s); break; }\n", i, c.rewriteExpr(trimmed))
+		}
+	}
+
+	c.bindings = append(c.bindings, fmt.Sprintf("const %s: any = document.createComment('');", anchorVar))
+	c.bindings = append(c.bindings, fmt.Sprintf("let %s: Node[] = []; let %s: number = -1;", curNodesVar, branchVar))
+	fnDef := fmt.Sprintf(
+		"const %s = (): void => { const _nb = %s; if (_nb === %s) return; %s = _nb; for (let _i = 0; _i < %s.length; _i++) $unmount(%s[_i]); %s = []; untrack(() => { let _val: any = null; switch (_nb) {\n%s  } const _ns = toNodes(_val); %s = _ns; if (%s.parentNode && _ns.length > 0) %s.before(..._ns); }); };",
+		uVar, condChain.String(), branchVar, branchVar, curNodesVar, curNodesVar, curNodesVar, casesBuf.String(), curNodesVar, anchorVar, anchorVar,
+	)
+	c.bindings = append(c.bindings, fnDef)
+	c.bindings = append(c.bindings, fmt.Sprintf("%s();", uVar))
+
+	dispStmt := fmt.Sprintf("for (let _i = 0; _i < %s.length; _i++) $unmount(%s[_i]); %s = [];", curNodesVar, curNodesVar, curNodesVar)
+	if c.isBitMode() {
+		c.bit.disposes = append(c.bit.disposes, dispStmt)
+		if mask := c.depsBitmask(condDeps); mask > 0 {
+			c.bit.domUpdates = append(c.bit.domUpdates, bitUpdate{mask: mask, fn: uVar})
+		}
+	} else {
+		c.hoistDisposes = append(c.hoistDisposes, dispStmt)
+		if len(condDeps) > 0 {
+			c.markFrame()
+			c.use("$w")
+			c.bindings = append(c.bindings, fmt.Sprintf("$w($, %s);", uVar))
+		}
+	}
+	if propMask > 0 {
+		c.propUpdates = append(c.propUpdates, bitUpdate{mask: propMask, fn: uVar})
+	}
+	return anchorVar, curNodesVar, true
 }
 
 func (c *lowerContext) tryLowerConditional(anchorVar, expr string, isContainer bool) (string, bool) {
@@ -1425,7 +1694,7 @@ func (c *lowerContext) emitInlineWhen(anchorVar, condExpr, thenSetup, thenRoot, 
 			if c.isSub {
 				c.bit.hasDynSubs = true
 				c.use("onCleanup")
-				b.WriteString(fmt.Sprintf("const %s_e: [number, (_c?: number) => void] = [%d, %s]; _ds.push(%s_e); onCleanup(() => { const _di = _ds.indexOf(%s_e); if (_di >= 0) _ds.splice(_di, 1); });\n", uVar, mask, uVar, uVar, uVar))
+				b.WriteString(fmt.Sprintf("const %s_e: [number, (_c?: number) => void] = [%d, %s]; _ds.push(%s_e); onCleanup(() => { const _di = _ds.indexOf(%s_e); if (_di >= 0) { const _dl = _ds.pop()!; if (_di < _ds.length) _ds[_di] = _dl; } });\n", uVar, mask, uVar, uVar, uVar))
 			} else {
 				c.bit.domUpdates = append(c.bit.domUpdates, bitUpdate{mask: mask, fn: uVar})
 			}
@@ -1467,22 +1736,7 @@ func (c *lowerContext) childContext() *lowerContext {
 	}
 }
 
-// --- Expression & Lexing Helpers ---
-
-func skipWS(s string, i int) int {
-	for i < len(s) && unicode.IsSpace(rune(s[i])) {
-		i++
-	}
-	return i
-}
-
-func isTagChar(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '.'
-}
-
-func isAttrChar(b byte) bool {
-	return isTagChar(b) || b == ':'
-}
+// --- Expression Helpers ---
 
 func isComponentTag(tag string) bool {
 	if tag == "" {

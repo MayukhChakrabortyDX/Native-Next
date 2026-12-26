@@ -1,6 +1,9 @@
 "use client";
 import {
+  Activity,
   Component,
+  Profiler,
+  PureComponent,
   Suspense,
   createContext,
   startTransition,
@@ -26,7 +29,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { useFormStatus } from "react-dom";
+import { flushSync, prefetchDNS, preload, requestFormReset, useFormStatus } from "react-dom";
 
 // ============================================================================
 // React 19 All-20-Primitives Adversarial Gauntlet (~420 live components)
@@ -397,6 +400,169 @@ class GauntletErrorBoundary extends Component<
   }
 }
 
+// --- 9. Phase 1 Full React 19.1/19.2 Features: Custom Hooks, Early Returns, Activity, flushSync, Custom Elements, Head Hoisting, Preloading, PureComponent, Profiler ---
+if (typeof window !== "undefined" && typeof customElements !== "undefined" && !customElements.get("g-badge")) {
+  class GBadge extends HTMLElement {
+    _meta: any = null;
+    get meta() { return this._meta; }
+    set meta(v: any) {
+      this._meta = v;
+      this.textContent = v && typeof v === "object" ? `ce:${v.tier}` : String(v);
+    }
+  }
+  customElements.define("g-badge", GBadge);
+}
+
+function useGauntletToggle(initial = false) {
+  const [on, setOn] = useState(initial);
+  const flip = useCallback(() => setOn((v) => !v), []);
+  return [on, flip] as const;
+}
+
+function useGauntletCounter(start = 0, step = 1) {
+  const [n, setN] = useState(start);
+  const inc = useCallback(() => setN((v) => v + step), [step]);
+  return { n, inc };
+}
+
+function GuardedBanner({ mode }: { mode: string }) {
+  const [hits, setHits] = useState(0);
+  if (mode === "hidden") return null;
+  if (mode === "compact") return <span id="g-er-out">compact</span>;
+  return (
+    <button id="g-er-out" type="button" onClick={() => setHits((h) => h + 1)}>
+      {`full:${hits}`}
+    </button>
+  );
+}
+
+function ActivityPanel() {
+  const [saved, setSaved] = useState(0);
+  useEffect(() => {
+    getM().effectMounts++;
+    return () => {
+      getM().effectCleanups++;
+    };
+  }, []);
+  return (
+    <div id="g-act-panel" style={{ display: "inline-block" }}>
+      <span id="g-act-count">{`act=${saved}`}</span>
+      <button id="g-act-inc" type="button" onClick={() => setSaved((v) => v + 1)}>
+        Act+1
+      </button>
+      <input id="g-act-input" defaultValue="" />
+    </div>
+  );
+}
+
+class PureBanner extends PureComponent<{ tag: string }> {
+  renders = 0;
+  render() {
+    this.renders++;
+    return <span id="g-pure-out">{`${this.props.tag}#${this.renders}`}</span>;
+  }
+}
+
+function Phase1FeaturesPanel({ step }: { step: number }) {
+  const [flag, flipFlag] = useGauntletToggle(false);
+  const { n, inc } = useGauntletCounter(5, step);
+  const [erMode, setErMode] = useState("compact");
+  const [actMode, setActMode] = useState<"visible" | "hidden">("visible");
+  const [syncN, setSyncN] = useState(0);
+  const [syncProbe, setSyncProbe] = useState("");
+  const syncElRef = useRef<HTMLSpanElement | null>(null);
+  const [ceEv, setCeEv] = useState("none");
+  const [overrideRes, setOverrideRes] = useState("none");
+  const [showMeta, setShowMeta] = useState(true);
+  const GTag: any = "g-badge";
+
+  return (
+    <div id="g-p1-panel">
+      {showMeta && <meta name="g-hoisted-meta" content="ok" />}
+      <span id="g-ch-out">{`flag=${flag}|n=${n}`}</span>
+      <button id="g-ch-flip" type="button" onClick={flipFlag}>Flip</button>
+      <button id="g-ch-inc" type="button" onClick={inc}>Inc</button>
+
+      <button id="g-er-full" type="button" onClick={() => setErMode("full")}>ER Full</button>
+      <button id="g-er-hide" type="button" onClick={() => setErMode("hidden")}>ER Hide</button>
+      <GuardedBanner mode={erMode} />
+
+      <button id="g-act-toggle" type="button" onClick={() => setActMode((m) => (m === "visible" ? "hidden" : "visible"))}>
+        Toggle Act
+      </button>
+      <Activity mode={actMode}>
+        <ActivityPanel />
+      </Activity>
+
+      <span id="g-sync-val" ref={syncElRef}>{`s=${syncN}`}</span>
+      <span id="g-sync-probe">{syncProbe}</span>
+      <button
+        id="g-sync-btn"
+        type="button"
+        onClick={() => {
+          flushSync(() => setSyncN((v) => v + 1));
+          setSyncProbe(syncElRef.current?.textContent || "");
+        }}
+      >
+        Sync
+      </button>
+
+      <form
+        id="g-fa-form"
+        action={async () => {
+          setOverrideRes("primary");
+        }}
+      >
+        <input id="g-fa-input" name="v" defaultValue="" />
+        <button
+          id="g-fa-override"
+          type="submit"
+          formAction={async (fd: FormData) => {
+            setOverrideRes(`ov:${String(fd.get("v") || "")}`);
+          }}
+        >
+          Override
+        </button>
+      </form>
+      <span id="g-fa-res">{overrideRes}</span>
+
+      <form
+        id="g-rfr-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const form = e.currentTarget;
+          startTransition(async () => {
+            await new Promise((r) => setTimeout(r, 15));
+            requestFormReset(form);
+          });
+        }}
+      >
+        <input id="g-rfr-input" name="r" defaultValue="r0" />
+        <button id="g-rfr-btn" type="submit">RFR</button>
+      </form>
+
+      <button
+        id="g-preload-btn"
+        type="button"
+        onClick={() => {
+          prefetchDNS("https://dns.gauntlet.example");
+          preload("https://cdn.gauntlet.example/a.woff2", { as: "font", crossOrigin: "anonymous" });
+          setShowMeta(false);
+        }}
+      >
+        Preload + Unmount Meta
+      </button>
+
+      <GTag id="g-ce" meta={{ tier: "pro" }} onPing={(e: any) => setCeEv(`p:${e.detail}`)} />
+      <span id="g-ce-ev">{ceEv}</span>
+
+      <Profiler id="g-prof" onRender={() => {}}>
+        <PureBanner tag="pure" />
+      </Profiler>
+    </div>
+  );
+}
+
 // --- Reducer for Complex Ledger State ---
 interface LedgerState {
   filterGroup: number; // -1 = all, 0..3
@@ -613,6 +779,7 @@ function GauntletWorkspace() {
       <DeferredList query={query} />
       <OptimisticBar />
       <ActionFormPanel />
+      <Phase1FeaturesPanel step={ledger.weight} />
 
       <FeatureCtx.Provider value="feat-active">
         <ConditionalUseCtx active={useCtxOn} />

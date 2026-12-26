@@ -4,7 +4,20 @@
 // Returns real DOM Nodes directly (with SVG namespace support) — zero Fiber, zero VDOM.
 // Completely tree-shaken away (0 bytes) if no imported package references React.
 
-import { toNodes, pushCtx, popCtx, snapCtx, runCtx, onCleanup, applyDocAttrs, $fl, $id, $ref, $unmount, $trEnter, $trExit, $onTrEnd, $defer, $formCtx } from "@native-next/runtime";
+import { toNodes, pushCtx, popCtx, snapCtx, runCtx, onCleanup, applyDocAttrs, $fl, $flSync, $id, $ref, $unmount, $trEnter, $trExit, $onTrEnd, $addTrType, $getTrTypes, $defer, $formCtx, $formAct, $formBtnAct, requestFormReset, $actHidden, $actEnterHidden, $actExitHidden, $suspendTree, $resumeTree, $cprop, $hoistHead, prefetchDNS, preconnect, preload, preloadModule, preinit, preinitModule } from "@native-next/runtime";
+
+function _shallowEqual(a, b) {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const ka = Object.keys(a);
+  const kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (let i = 0; i < ka.length; i++) {
+    const k = ka[i];
+    if (!Object.prototype.hasOwnProperty.call(b, k) || !Object.is(a[k], b[k])) return false;
+  }
+  return true;
+}
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const UNITLESS_STYLES = /^(opacity|zIndex|fontWeight|lineHeight|flex|flexGrow|flexShrink|order|scale|columnCount|fillOpacity|strokeOpacity|zoom)$/;
@@ -196,22 +209,31 @@ function _queueEffects(inst) {
     _effectFlushScheduled = true;
     queueMicrotask(() => {
       _effectFlushScheduled = false;
-      while (_insertionEffectQueue.length > 0) {
-        const cur = _insertionEffectQueue.shift();
-        if (cur && !cur.disposed && cur.pendingInsertionEffects.length > 0) {
-          _runEffectList(cur, cur.pendingInsertionEffects.splice(0, cur.pendingInsertionEffects.length));
+      if (_insertionEffectQueue.length > 0) {
+        const list = _insertionEffectQueue.splice(0, _insertionEffectQueue.length);
+        for (let i = 0; i < list.length; i++) {
+          const cur = list[i];
+          if (cur && !cur.disposed && cur.pendingInsertionEffects.length > 0) {
+            _runEffectList(cur, cur.pendingInsertionEffects.splice(0, cur.pendingInsertionEffects.length));
+          }
         }
       }
-      while (_layoutEffectQueue.length > 0) {
-        const cur = _layoutEffectQueue.shift();
-        if (cur && !cur.disposed && cur.pendingLayoutEffects.length > 0) {
-          _runEffectList(cur, cur.pendingLayoutEffects.splice(0, cur.pendingLayoutEffects.length));
+      if (_layoutEffectQueue.length > 0) {
+        const list = _layoutEffectQueue.splice(0, _layoutEffectQueue.length);
+        for (let i = 0; i < list.length; i++) {
+          const cur = list[i];
+          if (cur && !cur.disposed && cur.pendingLayoutEffects.length > 0) {
+            _runEffectList(cur, cur.pendingLayoutEffects.splice(0, cur.pendingLayoutEffects.length));
+          }
         }
       }
-      while (_passiveEffectQueue.length > 0) {
-        const cur = _passiveEffectQueue.shift();
-        if (cur && !cur.disposed && cur.pendingEffects.length > 0) {
-          _runEffectList(cur, cur.pendingEffects.splice(0, cur.pendingEffects.length));
+      if (_passiveEffectQueue.length > 0) {
+        const list = _passiveEffectQueue.splice(0, _passiveEffectQueue.length);
+        for (let i = 0; i < list.length; i++) {
+          const cur = list[i];
+          if (cur && !cur.disposed && cur.pendingEffects.length > 0) {
+            _runEffectList(cur, cur.pendingEffects.splice(0, cur.pendingEffects.length));
+          }
         }
       }
     });
@@ -448,6 +470,170 @@ function _reconcileNodes(parent, prevNodes, nextNodes, anchor, ownerInst) {
 
 const MAX_GLOBAL_BURST = 500;
 
+const _pendingRerenders = new Set();
+
+function _runRerender(inst) {
+  if (!inst.scheduled) return;
+  inst.scheduled = false;
+  _pendingRerenders.delete(inst);
+  if (inst.disposed) return;
+  const boundary = _findAnchorBoundary(inst);
+  if (!boundary) return;
+  runCtx(inst.ctxSnap, () => {
+    const isForce = Boolean(inst._forceUpdate);
+    inst._forceUpdate = false;
+    const prevP = inst.classInst ? inst.classPrevProps : null;
+    const prevS = inst.classInst ? inst.classPrevState : null;
+    if (inst.classInst) {
+      const nextP = inst.getProps ? inst.getProps() : inst.classInst.props;
+      if (typeof inst.type.getDerivedStateFromProps === "function") {
+        const derived = inst.type.getDerivedStateFromProps(nextP, inst.classInst.state);
+        if (derived && typeof derived === "object") {
+          inst.classInst.state = { ...(inst.classInst.state || {}), ...derived };
+        }
+      }
+      const nextS = inst.classInst.state;
+      if (!isForce) {
+        if (typeof inst.classInst.shouldComponentUpdate === "function") {
+          if (!inst.classInst.shouldComponentUpdate(nextP, nextS)) {
+            inst.classInst.props = nextP;
+            inst.classPrevProps = nextP;
+            inst.classPrevState = nextS;
+            if (inst.classCallbacks && inst.classCallbacks.length > 0) {
+              const cbs = inst.classCallbacks.splice(0, inst.classCallbacks.length);
+              for (let i = 0; i < cbs.length; i++) { try { cbs[i](); } catch {} }
+            }
+            return;
+          }
+        } else if (inst.classInst.isPureReactComponent) {
+          if (_shallowEqual(prevP, nextP) && _shallowEqual(prevS, nextS)) {
+            inst.classInst.props = nextP;
+            inst.classPrevProps = nextP;
+            inst.classPrevState = nextS;
+            if (inst.classCallbacks && inst.classCallbacks.length > 0) {
+              const cbs = inst.classCallbacks.splice(0, inst.classCallbacks.length);
+              for (let i = 0; i < cbs.length; i++) { try { cbs[i](); } catch {} }
+            }
+            return;
+          }
+        }
+      }
+    }
+    const prevNodes = inst.nodes;
+    const prevInst = _currentInst;
+    _currentInst = inst;
+    inst.idx = 0;
+    const pushedEB = Boolean(inst._ebEntry);
+    if (pushedEB) _errorBoundaryStack.push(inst._ebEntry);
+    let out;
+    let nextNodes;
+    try {
+      out = inst.invoke();
+      _suppressRefs++;
+      try {
+        nextNodes = _evalChildren(inst, out);
+      } finally {
+        _suppressRefs--;
+      }
+    } catch (err) {
+      const isThenable = err && typeof err.then === "function";
+      if (!isThenable) {
+        if (inst._ebEntry && inst._ebEntry(err)) return;
+        if (inst._errorBoundary && inst._errorBoundary(err)) return;
+      }
+      console.error("[native-next] compat rerender error:", err);
+      return;
+    } finally {
+      if (pushedEB) _errorBoundaryStack.pop();
+      _currentInst = prevInst;
+    }
+    const snapshot = (inst.classInst && typeof inst.classInst.getSnapshotBeforeUpdate === "function")
+      ? inst.classInst.getSnapshotBeforeUpdate(prevP, prevS)
+      : undefined;
+    const parent = boundary.parent;
+    const refNode = boundary.refNode;
+    const livePrev = parent ? _collectLiveNodes(prevNodes, parent, inst) : prevNodes;
+    if (inst.pendingInsertionEffects && inst.pendingInsertionEffects.length > 0) {
+      _runEffectList(inst, inst.pendingInsertionEffects.splice(0, inst.pendingInsertionEffects.length));
+    }
+    if (parent) {
+      _tagOwner(nextNodes, inst);
+      inst.nodes = _reconcileNodes(parent, livePrev, nextNodes, refNode, inst);
+      _tagOwner(inst.nodes, inst);
+      if (!boundary.hasAnchor && inst.nodes.length === 0) {
+        parent.insertBefore(inst.anchor, refNode && refNode.parentNode === parent ? refNode : null);
+      }
+    }
+    if (inst.pendingInsertionEffects && inst.pendingInsertionEffects.length > 0) {
+      _runEffectList(inst, inst.pendingInsertionEffects.splice(0, inst.pendingInsertionEffects.length));
+    }
+    if (inst.pendingLayoutEffects && inst.pendingLayoutEffects.length > 0) {
+      _runEffectList(inst, inst.pendingLayoutEffects.splice(0, inst.pendingLayoutEffects.length));
+    }
+    if (inst.pendingEffects && inst.pendingEffects.length > 0) {
+      _queueEffects(inst);
+    }
+    if (inst.classInst) {
+      inst.classPrevProps = inst.classInst.props;
+      inst.classPrevState = inst.classInst.state;
+      if (typeof inst.classInst.componentDidUpdate === "function") {
+        try {
+          inst.classInst.componentDidUpdate(prevP, prevS, snapshot);
+        } catch (err) {
+          if (!(inst._errorBoundary && inst._errorBoundary(err))) {
+            console.error("[native-next] componentDidUpdate error:", err);
+          }
+        }
+      }
+      if (inst.classCallbacks && inst.classCallbacks.length > 0) {
+        const cbs = inst.classCallbacks.splice(0, inst.classCallbacks.length);
+        for (let i = 0; i < cbs.length; i++) {
+          try { cbs[i](); } catch {}
+        }
+      }
+    }
+  });
+}
+
+let _compatRerenderScheduled = false;
+
+function _drainCompatSync(includePassive) {
+  let passes = 0;
+  while (passes++ < 50 && (_pendingRerenders.size > 0 || _insertionEffectQueue.length > 0 || _layoutEffectQueue.length > 0 || (includePassive && _passiveEffectQueue.length > 0))) {
+    if (_pendingRerenders.size > 0) {
+      const list = Array.from(_pendingRerenders);
+      for (let i = 0; i < list.length; i++) _runRerender(list[i]);
+    }
+    if (_insertionEffectQueue.length > 0) {
+      const list = _insertionEffectQueue.splice(0, _insertionEffectQueue.length);
+      for (let i = 0; i < list.length; i++) {
+        const cur = list[i];
+        if (cur && !cur.disposed && cur.pendingInsertionEffects.length > 0) {
+          _runEffectList(cur, cur.pendingInsertionEffects.splice(0, cur.pendingInsertionEffects.length));
+        }
+      }
+    }
+    if (_layoutEffectQueue.length > 0) {
+      const list = _layoutEffectQueue.splice(0, _layoutEffectQueue.length);
+      for (let i = 0; i < list.length; i++) {
+        const cur = list[i];
+        if (cur && !cur.disposed && cur.pendingLayoutEffects.length > 0) {
+          _runEffectList(cur, cur.pendingLayoutEffects.splice(0, cur.pendingLayoutEffects.length));
+        }
+      }
+    }
+    if (includePassive && _passiveEffectQueue.length > 0) {
+      const list = _passiveEffectQueue.splice(0, _passiveEffectQueue.length);
+      for (let i = 0; i < list.length; i++) {
+        const cur = list[i];
+        if (cur && !cur.disposed && cur.pendingEffects.length > 0) {
+          _runEffectList(cur, cur.pendingEffects.splice(0, cur.pendingEffects.length));
+        }
+      }
+    }
+  }
+}
+
 function _scheduleRerender(inst) {
   if (inst.disposed || inst.scheduled) return;
   if (!_burstResetScheduled) {
@@ -472,64 +658,17 @@ function _scheduleRerender(inst) {
     return;
   }
   inst.scheduled = true;
-  queueMicrotask(() => {
-    inst.scheduled = false;
-    if (inst.disposed) return;
-    const boundary = _findAnchorBoundary(inst);
-    if (!boundary) return;
-    runCtx(inst.ctxSnap, () => {
-      const prevNodes = inst.nodes;
-      const prevInst = _currentInst;
-      _currentInst = inst;
-      inst.idx = 0;
-      let out;
-      try {
-        out = inst.invoke();
-      } catch (err) {
-        console.error("[native-next] compat rerender error:", err);
-        return;
-      } finally {
-        _currentInst = prevInst;
-      }
-      const parent = boundary.parent;
-      const refNode = boundary.refNode;
-      const livePrev = parent ? _collectLiveNodes(prevNodes, parent, inst) : prevNodes;
-      _suppressRefs++;
-      let nextNodes;
-      try {
-        nextNodes = _evalChildren(inst, out);
-      } finally {
-        _suppressRefs--;
-      }
-      if (inst.pendingInsertionEffects && inst.pendingInsertionEffects.length > 0) {
-        _runEffectList(inst, inst.pendingInsertionEffects.splice(0, inst.pendingInsertionEffects.length));
-      }
-      if (parent) {
-        _tagOwner(nextNodes, inst);
-        inst.nodes = _reconcileNodes(parent, livePrev, nextNodes, refNode, inst);
-        _tagOwner(inst.nodes, inst);
-        if (!boundary.hasAnchor && inst.nodes.length === 0) {
-          parent.insertBefore(inst.anchor, refNode && refNode.parentNode === parent ? refNode : null);
-        }
-      }
-      _flushEffects(inst);
-      if (inst.classInst) {
-        const prevP = inst.classPrevProps;
-        const prevS = inst.classPrevState;
-        inst.classPrevProps = inst.classInst.props;
-        inst.classPrevState = inst.classInst.state;
-        if (typeof inst.classInst.componentDidUpdate === "function") {
-          try { inst.classInst.componentDidUpdate(prevP, prevS); } catch (err) { console.error("[native-next] componentDidUpdate error:", err); }
-        }
-        if (inst.classCallbacks && inst.classCallbacks.length > 0) {
-          const cbs = inst.classCallbacks.splice(0, inst.classCallbacks.length);
-          for (let i = 0; i < cbs.length; i++) {
-            try { cbs[i](); } catch {}
-          }
-        }
+  _pendingRerenders.add(inst);
+  if (!_compatRerenderScheduled) {
+    _compatRerenderScheduled = true;
+    queueMicrotask(() => {
+      _compatRerenderScheduled = false;
+      while (_pendingRerenders.size > 0) {
+        const list = Array.from(_pendingRerenders);
+        for (let i = 0; i < list.length; i++) _runRerender(list[i]);
       }
     });
-  });
+  }
 }
 
 function applyProp(el, key, val, isSVG) {
@@ -560,6 +699,7 @@ function applyProp(el, key, val, isSVG) {
     }
     return;
   }
+  const isCustom = !isSVG && el.tagName.includes("-");
   if (key.startsWith("on") && typeof val === "function") {
     let rawName = key.slice(2);
     let isCap = false;
@@ -569,7 +709,9 @@ function applyProp(el, key, val, isSVG) {
     }
     const rawEv = rawName.toLowerCase();
     const isNativeChange = el.tagName === "SELECT" || (el.tagName === "INPUT" && (el.type === "checkbox" || el.type === "radio" || el.type === "file"));
-    const ev = rawEv === "change" ? (isNativeChange ? "change" : "input") : rawEv === "doubleclick" ? "dblclick" : rawEv;
+    const ev = isCustom
+      ? (rawEv === "click" || rawEv === "input" || rawEv === "change" || rawEv === "focus" || rawEv === "blur" ? rawEv : rawName)
+      : (rawEv === "change" ? (isNativeChange ? "change" : "input") : rawEv === "doubleclick" ? "dblclick" : rawEv);
     const evKey = isCap ? ev + ":capture" : ev;
     if (!el.__nnEvs) el.__nnEvs = Object.create(null);
     if (!(evKey in el.__nnEvs)) {
@@ -579,6 +721,18 @@ function applyProp(el, key, val, isSVG) {
       }, isCap);
     }
     el.__nnEvs[evKey] = val;
+    return;
+  }
+  if (key === "action" && el.tagName === "FORM") {
+    $formAct(el, val, el.$$nnFormCell);
+    return;
+  }
+  if (key === "formAction" && (el.tagName === "BUTTON" || el.tagName === "INPUT")) {
+    $formBtnAct(el, val);
+    return;
+  }
+  if (isCustom) {
+    $cprop(el, key, val);
     return;
   }
   if (!isSVG && (key === "value" || key === "checked" || key === "selected")) {
@@ -627,6 +781,12 @@ export function createElement(type, props, ...rest) {
             if (!classInst) {
               classInst = new type(callProps, ctxVal);
               if (type.contextType) classInst.context = ctxVal;
+              if (typeof type.getDerivedStateFromProps === "function") {
+                const derived = type.getDerivedStateFromProps(callProps, classInst.state);
+                if (derived && typeof derived === "object") {
+                  classInst.state = { ...(classInst.state || {}), ...derived };
+                }
+              }
               classInst._nnInst = inst;
             } else {
               classInst.props = callProps;
@@ -710,6 +870,7 @@ export function createElement(type, props, ...rest) {
           name: (type && (type.displayName || type.name)) || "",
           type,
           key: elemKey,
+          _parentOwner: parentOwner || null,
           _reused: false,
           _children: [],
           _prevChildren: null,
@@ -724,11 +885,15 @@ export function createElement(type, props, ...rest) {
           classInst: null,
           classPrevProps: callProps,
           classPrevState: null,
+          _errorBoundary: _errorBoundaryStack.length > 0 ? _errorBoundaryStack[_errorBoundaryStack.length - 1] : null,
+          _ebEntry: null,
+          _forceUpdate: false,
           anchor: null,
           nodes: [],
           ctxSnap: null,
           scheduled: false,
           disposed: false,
+          getProps() { return callProps; },
           setProps(np) { callProps = np; },
           invoke,
         };
@@ -740,6 +905,44 @@ export function createElement(type, props, ...rest) {
           inst.anchor.__nnUpdateProps = (nextProps) => {
             callProps = nextProps ? { ...nextProps } : {};
             _scheduleRerender(inst);
+          };
+          inst.anchor.__nnSuspend = () => {
+            if (inst.disposed) return;
+            for (let i = 0; i < inst.hooks.length; i++) {
+              const h = inst.hooks[i];
+              if (h && typeof h.fn === "function" && typeof h.cleanup === "function") {
+                try { h.cleanup(); } catch {}
+                h.cleanup = null;
+              }
+            }
+            for (let i = 0; i < inst._children.length; i++) {
+              const ch = inst._children[i];
+              if (ch && ch.anchor && typeof ch.anchor.__nnSuspend === "function") ch.anchor.__nnSuspend();
+            }
+          };
+          inst.anchor.__nnResume = () => {
+            if (inst.disposed) return;
+            for (let i = 0; i < inst.hooks.length; i++) {
+              const h = inst.hooks[i];
+              if (h && typeof h.fn === "function" && h.kind) {
+                if (h.kind === "insertion") inst.pendingInsertionEffects.push(h);
+                else if (h.kind === "layout") inst.pendingLayoutEffects.push(h);
+                else inst.pendingEffects.push(h);
+              }
+            }
+            if (inst.pendingInsertionEffects.length > 0) {
+              _runEffectList(inst, inst.pendingInsertionEffects.splice(0, inst.pendingInsertionEffects.length));
+            }
+            if (inst.pendingLayoutEffects.length > 0) {
+              _runEffectList(inst, inst.pendingLayoutEffects.splice(0, inst.pendingLayoutEffects.length));
+            }
+            if (inst.pendingEffects.length > 0) {
+              _queueEffects(inst);
+            }
+            for (let i = 0; i < inst._children.length; i++) {
+              const ch = inst._children[i];
+              if (ch && ch.anchor && typeof ch.anchor.__nnResume === "function") ch.anchor.__nnResume();
+            }
           };
           inst.anchor.__nnDispose = () => {
             if (inst.disposed) return;
@@ -792,11 +995,17 @@ export function createElement(type, props, ...rest) {
           const nodes = _evalChildren(inst, out);
           inst.nodes = nodes;
           _tagOwner(nodes, inst);
-          if (inst.pendingInsertionEffects.length > 0) {
-            _runEffectList(inst, inst.pendingInsertionEffects.splice(0, inst.pendingInsertionEffects.length));
-          }
-          if (inst.pendingLayoutEffects.length > 0 || inst.pendingEffects.length > 0) {
-            _queueEffects(inst);
+          if ($actHidden()) {
+            inst.pendingInsertionEffects.length = 0;
+            inst.pendingLayoutEffects.length = 0;
+            inst.pendingEffects.length = 0;
+          } else {
+            if (inst.pendingInsertionEffects.length > 0) {
+              _runEffectList(inst, inst.pendingInsertionEffects.splice(0, inst.pendingInsertionEffects.length));
+            }
+            if (inst.pendingLayoutEffects.length > 0 || inst.pendingEffects.length > 0) {
+              _queueEffects(inst);
+            }
           }
           if (nodes.length > 0) {
             if (parentOwner) return nodes;
@@ -804,6 +1013,8 @@ export function createElement(type, props, ...rest) {
             if (last && !last.__nnUpdateProps && !last.__nnDispose) {
               last.__nnUpdateProps = inst.anchor.__nnUpdateProps;
               last.__nnDispose = inst.anchor.__nnDispose;
+              if (!last.__nnSuspend) last.__nnSuspend = inst.anchor.__nnSuspend;
+              if (!last.__nnResume) last.__nnResume = inst.anchor.__nnResume;
               return nodes;
             }
           }
@@ -832,6 +1043,7 @@ export function createElement(type, props, ...rest) {
               _scheduleRerender(inst);
               return true;
             };
+            inst._ebEntry = ebEntry;
             _errorBoundaryStack.push(ebEntry);
           }
           let out;
@@ -914,12 +1126,23 @@ export function createElement(type, props, ...rest) {
         }
         const isSVG = SVG_TAGS.has(type);
         const el = isSVG ? document.createElementNS(SVG_NS, type) : document.createElement(type);
-        for (const k in p) applyProp(el, k, p[k], isSVG);
-        // Per React DOM spec, never mount live DOM children (e.g. `<style>`) inside
-        // `<noscript>` when executing in a JS-enabled browser environment.
-        if (type !== "noscript") {
-          const nodes = toNodes(children);
-          for (let i = 0; i < nodes.length; i++) el.appendChild(nodes[i]);
+        const isForm = !isSVG && type === "form";
+        let formCell = null;
+        if (isForm) {
+          formCell = { v: $formCtx._value, s: new Set() };
+          el.$$nnFormCell = formCell;
+          $formCtx._cellStack.push(formCell);
+        }
+        try {
+          for (const k in p) applyProp(el, k, p[k], isSVG);
+          // Per React DOM spec, never mount live DOM children (e.g. `<style>`) inside
+          // `<noscript>` when executing in a JS-enabled browser environment.
+          if (type !== "noscript") {
+            const nodes = toNodes(children);
+            for (let i = 0; i < nodes.length; i++) el.appendChild(nodes[i]);
+          }
+        } finally {
+          if (isForm) $formCtx._cellStack.pop();
         }
         if (p.ref) {
           if (_suppressRefs === 0) {
@@ -928,6 +1151,11 @@ export function createElement(type, props, ...rest) {
           } else {
             el.__nnRefPending = p.ref;
           }
+        }
+        if (!isSVG && (type === "title" || type === "meta" || type === "link" || (type === "style" && p.href && p.precedence != null) || (type === "script" && p.async && p.src)) && !p.itemProp) {
+          const cl = $hoistHead(el);
+          if (typeof cl === "function") onCleanup(cl);
+          return null;
         }
         return el;
       },
@@ -1280,7 +1508,8 @@ function _registerEffect(fn, deps, isLayout) {
   const idx = inst.idx++;
   const queue = isLayout === "insertion" ? inst.pendingInsertionEffects : (isLayout ? inst.pendingLayoutEffects : inst.pendingEffects);
   if (idx >= inst.hooks.length) {
-    const h = { fn, deps, cleanup: null };
+    const kind = isLayout === "insertion" ? "insertion" : (isLayout ? "layout" : "passive");
+    const h = { fn, deps, cleanup: null, kind };
     inst.hooks.push(h);
     queue.push(h);
     return;
@@ -1303,9 +1532,16 @@ export function useLayoutEffect(fn, deps) {
 
 export function flushSync(fn) {
   const res = typeof fn === "function" ? fn() : undefined;
-  $fl();
+  let passes = 0;
+  while (passes++ < 50) {
+    $fl();
+    if (_pendingRerenders.size === 0 && _insertionEffectQueue.length === 0 && _layoutEffectQueue.length === 0 && _passiveEffectQueue.length === 0) break;
+    _drainCompatSync(true);
+  }
   return res;
 }
+
+export { requestFormReset, prefetchDNS, preconnect, preload, preloadModule, preinit, preinitModule };
 
 export function unstable_batchedUpdates(fn, arg) {
   return typeof fn === "function" ? fn(arg) : undefined;
@@ -1334,6 +1570,7 @@ export class Component {
   }
   forceUpdate(cb) {
     if (this._nnInst) {
+      this._nnInst._forceUpdate = true;
       if (typeof cb === "function") {
         if (!this._nnInst.classCallbacks) this._nnInst.classCallbacks = [];
         this._nnInst.classCallbacks.push(cb);
@@ -1350,6 +1587,7 @@ export class Component {
 Component.prototype.isReactComponent = {};
 
 export class PureComponent extends Component {}
+PureComponent.prototype.isPureReactComponent = true;
 
 export function useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot) {
   const readSnap = (gs, gss) =>
@@ -1470,6 +1708,33 @@ export function cache(fn) {
   return fn;
 }
 
+export function cacheSignal() {
+  return null;
+}
+
+// React 19.1 captureOwnerStack(): returns formatted owner chain during render, or null outside.
+export function captureOwnerStack() {
+  let cur = _currentInst || _renderOwner;
+  if (!cur) return null;
+  const lines = [];
+  let depth = 0;
+  while (cur && depth++ < 64) {
+    if (cur.name) lines.push(`    at ${cur.name}`);
+    cur = cur._parentOwner;
+  }
+  return lines.length > 0 ? "\n" + lines.join("\n") : "";
+}
+
+// React 19 Compiler runtime (`react/compiler-runtime`) memo-cache allocator.
+const _MEMO_SENTINEL = Symbol.for("react.memo_cache_sentinel");
+export function c(size) {
+  return useMemo(() => {
+    const arr = new Array(size);
+    for (let i = 0; i < size; i++) arr[i] = _MEMO_SENTINEL;
+    return arr;
+  }, []);
+}
+
 export function createRef() {
   return { current: null };
 }
@@ -1490,11 +1755,24 @@ export function lazy(loader) {
   };
 }
 
-export function ViewTransition(props) {
-  return props ? props.children : null;
+let _vtCount = 0;
+
+export function ViewTransition({ name, children } = {}) {
+  const nodes = toNodes(children);
+  if (name) {
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      if (n && n.nodeType === 1) n.style.viewTransitionName = String(name);
+    }
+  }
+  _vtCount++;
+  onCleanup(() => { if (_vtCount > 0) _vtCount--; });
+  return nodes;
 }
 
-export function addTransitionType() {}
+export function addTransitionType(type) {
+  $addTrType(type);
+}
 
 export function Suspense(props) {
   const tryRender = () => {
@@ -1559,12 +1837,82 @@ export function Suspense(props) {
   }
 }
 
+function _hideActivityNodes(nodes) {
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (n && n.nodeType === 1 && !n.__nnActHidden) {
+      n.__nnActHidden = true;
+      n.__nnActDisp = n.style.getPropertyValue("display");
+      n.__nnActPrio = n.style.getPropertyPriority("display");
+      n.style.setProperty("display", "none", "important");
+    }
+  }
+}
+
+function _showActivityNodes(nodes) {
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (n && n.nodeType === 1 && n.__nnActHidden) {
+      n.__nnActHidden = false;
+      if (n.__nnActDisp) n.style.setProperty("display", n.__nnActDisp, n.__nnActPrio || "");
+      else n.style.removeProperty("display");
+    }
+  }
+}
+
+// React 19.2 <Activity mode="visible" | "hidden">: hides DOM & tears down effects while
+// preserving all component state (both Pure AOT bitmask state and Compat hooks + DOM inputs).
+export function Activity({ mode = "visible", children }) {
+  const stateRef = useRef(null);
+  const isHidden = mode === "hidden";
+  if (!stateRef.current) {
+    let nodes;
+    if (isHidden) {
+      $actEnterHidden();
+      try {
+        nodes = toNodes(children);
+      } finally {
+        $actExitHidden();
+      }
+      _hideActivityNodes(nodes);
+    } else {
+      nodes = toNodes(children);
+    }
+    stateRef.current = { nodes, hidden: isHidden };
+    return nodes;
+  }
+  const st = stateRef.current;
+  if (st.hidden !== isHidden) {
+    st.hidden = isHidden;
+    if (isHidden) {
+      for (let i = 0; i < st.nodes.length; i++) $suspendTree(st.nodes[i]);
+      _hideActivityNodes(st.nodes);
+    } else {
+      _showActivityNodes(st.nodes);
+      for (let i = 0; i < st.nodes.length; i++) $resumeTree(st.nodes[i]);
+    }
+  }
+  return st.nodes;
+}
+
 export function StrictMode(props) {
   return props && props.children !== undefined ? props.children : null;
 }
 
-export function Profiler(props) {
-  return props && props.children !== undefined ? props.children : null;
+export function Profiler({ id, onRender, children } = {}) {
+  const mountedRef = useRef(false);
+  const startTime = typeof performance !== "undefined" ? performance.now() : 0;
+  const out = children !== undefined ? children : null;
+  if (typeof onRender === "function") {
+    const phase = mountedRef.current ? "update" : "mount";
+    mountedRef.current = true;
+    const commitTime = typeof performance !== "undefined" ? performance.now() : 0;
+    const duration = Math.max(0, commitTime - startTime);
+    queueMicrotask(() => {
+      try { onRender(id, phase, duration, duration, startTime, commitTime); } catch {}
+    });
+  }
+  return out;
 }
 
 export function useId() {
@@ -1579,18 +1927,27 @@ export function useId() {
 
 export function startTransition(fn) {
   if (typeof fn !== "function") return;
-  $trEnter();
-  try {
-    const res = fn();
-    if (res && typeof res.then === "function") {
-      res.then($trExit, $trExit);
-      return;
+  const runBody = () => {
+    $trEnter();
+    try {
+      const res = fn();
+      if (res && typeof res.then === "function") {
+        res.then($trExit, $trExit);
+        return;
+      }
+    } catch (err) {
+      $trExit();
+      throw err;
     }
-  } catch (err) {
     $trExit();
-    throw err;
+  };
+  if (_vtCount > 0 && typeof document !== "undefined" && typeof document.startViewTransition === "function") {
+    try {
+      document.startViewTransition(() => flushSync(runBody));
+      return;
+    } catch {}
   }
-  $trExit();
+  runBody();
 }
 
 export function useTransition() {
@@ -1833,9 +2190,13 @@ const React = {
   useDebugValue,
   useImperativeHandle,
   cache,
+  cacheSignal,
+  captureOwnerStack,
+  c,
   createRef,
   lazy,
   Suspense,
+  Activity,
   StrictMode,
   Profiler,
   flushSync,
@@ -1848,6 +2209,13 @@ const React = {
   useFormStatus,
   useActionState,
   useOptimistic,
+  requestFormReset,
+  prefetchDNS,
+  preconnect,
+  preload,
+  preloadModule,
+  preinit,
+  preinitModule,
   version,
 };
 

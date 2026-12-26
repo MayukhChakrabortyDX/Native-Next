@@ -1,8 +1,6 @@
 package compiler
 
 import (
-	"unicode"
-
 	tsshim "github.com/microsoft/TypeScript/tsc/shim"
 )
 
@@ -37,13 +35,4 @@ func isValidIdent(s string) bool {
 		}
 	}
 	return true
-}
-
-func lastNonWSByte(s string, before int) byte {
-	for i := before - 1; i >= 0; i-- {
-		if !unicode.IsSpace(rune(s[i])) {
-			return s[i]
-		}
-	}
-	return 0
 }

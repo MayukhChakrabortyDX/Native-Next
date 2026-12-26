@@ -2,6 +2,24 @@
 // Executes Server Components exclusively on the server, emits `<nn-island>` placeholders
 // for `"use client"` boundaries, and streams settled Promise props across the boundary.
 
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+
+const _cacheALS = new AsyncLocalStorage();
+const _ACTION_SECRET = process.env.NN_ACTION_SECRET || randomBytes(32).toString("hex");
+function _signBound(id, bound) {
+  return createHmac("sha256", _ACTION_SECRET).update(id + ":" + JSON.stringify(bound || [])).digest("base64url");
+}
+export function __nnVerifyActionBound(id, bound, sig) {
+  if (!sig || typeof sig !== "string") return false;
+  const expected = _signBound(id, bound);
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+const _NEG_ZERO = Symbol("neg0");
+const _MEMO_SENTINEL = Symbol.for("react.memo_cache_sentinel");
+
 const VOID_TAGS = new Set([
   "area", "base", "br", "col", "embed", "hr", "img", "input",
   "link", "meta", "param", "source", "track", "wbr",
@@ -65,6 +83,11 @@ export function Suspense(props) {
   return props ? props.children : null;
 }
 
+export function Activity(props) {
+  if (props && props.mode === "hidden") return null;
+  return props ? props.children : null;
+}
+
 export function ViewTransition(props) {
   return props ? props.children : null;
 }
@@ -93,8 +116,60 @@ export function use(resource) {
   return resource;
 }
 
+export function cacheSignal() {
+  const store = _cacheALS.getStore();
+  return store ? store.ac.signal : null;
+}
+
 export function cache(fn) {
-  return fn;
+  return function cachedFn() {
+    const store = _cacheALS.getStore();
+    if (!store) return fn.apply(this, arguments);
+    let node = store.map.get(fn);
+    if (!node) {
+      node = { s: 0, v: undefined, o: null, p: null };
+      store.map.set(fn, node);
+    }
+    for (let i = 0; i < arguments.length; i++) {
+      const arg = arguments[i];
+      if ((typeof arg === "object" && arg !== null) || typeof arg === "function") {
+        let m = node.o;
+        if (!m) { m = new WeakMap(); node.o = m; }
+        let next = m.get(arg);
+        if (!next) { next = { s: 0, v: undefined, o: null, p: null }; m.set(arg, next); }
+        node = next;
+      } else {
+        const key = Object.is(arg, -0) ? _NEG_ZERO : arg;
+        let m = node.p;
+        if (!m) { m = new Map(); node.p = m; }
+        let next = m.get(key);
+        if (!next) { next = { s: 0, v: undefined, o: null, p: null }; m.set(key, next); }
+        node = next;
+      }
+    }
+    if (node.s === 1) return node.v;
+    if (node.s === 2) throw node.v;
+    try {
+      const res = fn.apply(this, arguments);
+      node.s = 1;
+      node.v = res;
+      return res;
+    } catch (err) {
+      node.s = 2;
+      node.v = err;
+      throw err;
+    }
+  };
+}
+
+export function captureOwnerStack() {
+  return null;
+}
+
+export function c(size) {
+  const arr = new Array(size);
+  for (let i = 0; i < size; i++) arr[i] = _MEMO_SENTINEL;
+  return arr;
 }
 
 export function memo(c) { return c; }
@@ -156,6 +231,52 @@ export function useImperativeHandle() {}
 export function useOptimistic(v) { return [v, () => {}]; }
 export function useActionState(_a, init) { return [init, async () => {}, false]; }
 export function useFormStatus() { return { pending: false, data: null, method: null, action: null }; }
+export function requestFormReset() {}
+
+function _pushHeadTag(key, html) {
+  const store = _cacheALS.getStore();
+  if (!store) return;
+  if (!store.headSeen) store.headSeen = new Set();
+  if (!store.headTags) store.headTags = [];
+  if (store.headSeen.has(key)) return;
+  store.headSeen.add(key);
+  store.headTags.push(html);
+}
+
+export function prefetchDNS(href) {
+  if (!href) return;
+  _pushHeadTag("dns-prefetch|" + href, `<link rel="dns-prefetch" href="${escAttr(href)}">`);
+}
+export function preconnect(href, opts) {
+  if (!href) return;
+  const co = opts && opts.crossOrigin != null ? ` crossorigin="${escAttr(opts.crossOrigin)}"` : "";
+  _pushHeadTag("preconnect|" + href, `<link rel="preconnect" href="${escAttr(href)}"${co}>`);
+}
+export function preload(href, opts) {
+  if (!href) return;
+  const asAttr = opts && opts.as ? ` as="${escAttr(opts.as)}"` : "";
+  const co = opts && opts.crossOrigin != null ? ` crossorigin="${escAttr(opts.crossOrigin)}"` : "";
+  const fp = opts && opts.fetchPriority ? ` fetchpriority="${escAttr(opts.fetchPriority)}"` : "";
+  const tp = opts && opts.type ? ` type="${escAttr(opts.type)}"` : "";
+  _pushHeadTag(`preload|${href}|${opts?.as || ""}`, `<link rel="preload" href="${escAttr(href)}"${asAttr}${co}${fp}${tp}>`);
+}
+export function preloadModule(href, opts) {
+  if (!href) return;
+  const co = opts && opts.crossOrigin != null ? ` crossorigin="${escAttr(opts.crossOrigin)}"` : "";
+  _pushHeadTag("modulepreload|" + href, `<link rel="modulepreload" href="${escAttr(href)}"${co}>`);
+}
+export function preinit(href, opts) {
+  if (!href || !opts) return;
+  if (opts.as === "style") {
+    _pushHeadTag("style|" + href, `<link rel="stylesheet" href="${escAttr(href)}">`);
+  } else if (opts.as === "script") {
+    _pushHeadTag("script|" + href, `<script async src="${escAttr(href)}"></script>`);
+  }
+}
+export function preinitModule(href) {
+  if (!href) return;
+  _pushHeadTag("modscript|" + href, `<script type="module" async src="${escAttr(href)}"></script>`);
+}
 export function startTransition(fn) { if (typeof fn === "function") fn(); }
 export function flushSync(fn) { return typeof fn === "function" ? fn() : undefined; }
 export function unstable_batchedUpdates(fn) { return typeof fn === "function" ? fn() : undefined; }
@@ -314,12 +435,14 @@ export function __nnStaticIsland(id, exportName, RealComp) {
 }
 
 export default {
-  version, Fragment, StrictMode, Profiler, createElement, jsx, jsxs, jsxDEV, Suspense, createContext, createRef,
-  use, cache, memo, forwardRef, lazy, Children, isValidElement, cloneElement, Component, PureComponent,
+  version, Fragment, StrictMode, Profiler, createElement, jsx, jsxs, jsxDEV, Suspense, Activity, createContext, createRef,
+  use, cache, cacheSignal, captureOwnerStack, c, memo, forwardRef, lazy, Children, isValidElement, cloneElement, Component, PureComponent,
   useState, useReducer, useRef, useMemo, useCallback, useEffect, useLayoutEffect, useInsertionEffect,
   useEffectEvent, useSyncExternalStore, useId, useContext, useTransition, useDeferredValue, useDebugValue,
-  useImperativeHandle, useOptimistic, useActionState, useFormStatus, startTransition, flushSync,
-  unstable_batchedUpdates, createPortal,
+  useImperativeHandle, useOptimistic, useActionState, useFormStatus, requestFormReset,
+  prefetchDNS, preconnect, preload, preloadModule, preinit, preinitModule, startTransition, flushSync,
+  unstable_batchedUpdates, createPortal, renderToString, renderToStaticMarkup, renderToReadableStream, prerender,
+  resume, resumeAndPrerender, __nnServerAction, __nnVerifyActionBound,
 };
 
 export function renderToString(node) {
@@ -345,7 +468,72 @@ export function renderToString(node) {
   return walk(node);
 }
 
-export const renderToStaticMarkup = renderToString;
+export function renderToStaticMarkup(node) {
+  return renderToString(node);
+}
+
+// Standard React 19 `react-dom/server` Web Stream renderer.
+export async function renderToReadableStream(reactNode, options = {}) {
+  const ac = new AbortController();
+  if (options.signal) {
+    if (options.signal.aborted) ac.abort();
+    else options.signal.addEventListener("abort", () => ac.abort(), { once: true });
+  }
+  const store = { map: new WeakMap(), ac };
+  let html = "";
+  try {
+    html = await _cacheALS.run(store, async () => {
+      const ctx = { nextPromiseId: 0, pending: [], htmlProps: null, bodyProps: null };
+      let out = await renderNode(reactNode, ctx);
+      if (ctx.pending.length > 0) {
+        await Promise.allSettled(ctx.pending.map((p) => p.promise));
+      }
+      if (Array.isArray(options.bootstrapScripts)) {
+        for (const s of options.bootstrapScripts) out += `<script src="${escAttr(s)}" async=""></script>`;
+      }
+      if (Array.isArray(options.bootstrapModules)) {
+        for (const s of options.bootstrapModules) out += `<script type="module" src="${escAttr(s)}" async=""></script>`;
+      }
+      return out;
+    });
+  } catch (err) {
+    if (typeof options.onError === "function") options.onError(err);
+    throw err;
+  } finally {
+    ac.abort();
+  }
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(encoder.encode(html));
+      controller.close();
+    },
+  });
+  stream.allReady = Promise.resolve();
+  return stream;
+}
+
+// Standard React 19 `react-dom/static` prerender & React 19.2 PPR resume APIs.
+export async function prerender(reactNode, options = {}) {
+  const prelude = await renderToReadableStream(reactNode, options);
+  return { prelude, postponed: null };
+}
+
+export async function resume(reactNode, _postponed, options = {}) {
+  return renderToReadableStream(reactNode, options);
+}
+
+export async function resumeAndPrerender(reactNode, _postponed, options = {}) {
+  return prerender(reactNode, options);
+}
+
+// Server Action reference wrapper for inline `'use server'` bound closures.
+export function __nnServerAction(id, boundArgs = [], impl = null) {
+  const fn = (...args) => (typeof impl === "function" ? impl(...boundArgs, ...args) : undefined);
+  fn.$$nnActionId = id;
+  fn.$$nnBoundArgs = boundArgs;
+  return fn;
+}
 
 // Client island boundary marker created by Layer 4's rscClientBoundaryPlugin.
 export function __nnIsland(id, exportName) {
@@ -361,14 +549,50 @@ export function __nnIsland(id, exportName) {
 }
 
 function serializePropValue(val, ctx, depth = 0) {
-  if (depth > 20 || val === undefined || typeof val === "function" || typeof val === "symbol") {
+  if (depth > 20 || val === undefined || typeof val === "symbol") {
     return undefined;
+  }
+  if (typeof val === "function") {
+    if (val.$$nnActionId) {
+      const bound = serializePropValue(val.$$nnBoundArgs || [], ctx, depth + 1) || [];
+      return {
+        $nnType: "action",
+        id: val.$$nnActionId,
+        bound,
+        sig: _signBound(val.$$nnActionId, bound),
+      };
+    }
+    return undefined;
+  }
+  if (typeof val === "bigint") {
+    return { $nnType: "bigint", v: val.toString() };
   }
   if (val === null || typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
     return val;
   }
   if (val instanceof Date) {
-    return val.toISOString();
+    return { $nnType: "date", v: val.toISOString() };
+  }
+  if (val instanceof Map) {
+    return {
+      $nnType: "map",
+      v: Array.from(val.entries()).map(([k, v]) => [
+        serializePropValue(k, ctx, depth + 1),
+        serializePropValue(v, ctx, depth + 1),
+      ]),
+    };
+  }
+  if (val instanceof Set) {
+    return {
+      $nnType: "set",
+      v: Array.from(val.values()).map((v) => serializePropValue(v, ctx, depth + 1)),
+    };
+  }
+  if (val instanceof RegExp) {
+    return { $nnType: "regexp", s: val.source, f: val.flags };
+  }
+  if (typeof URL !== "undefined" && val instanceof URL) {
+    return { $nnType: "url", v: val.href };
   }
   if (typeof val === "object" && typeof val.then === "function") {
     const pid = ctx.nextPromiseId++;
@@ -488,6 +712,7 @@ async function renderNode(node, ctx) {
     }
     let html = `<${type}`;
     let innerHTML = null;
+    const isCustom = type.includes("-");
     if (props) {
       for (const k of Object.keys(props)) {
         if (k === "children" || k === "key" || k === "ref") continue;
@@ -498,6 +723,7 @@ async function renderNode(node, ctx) {
         if (k.startsWith("on") && typeof props[k] === "function") continue;
         const v = props[k];
         if (v == null || v === false) continue;
+        if (isCustom && (typeof v === "object" || typeof v === "function" || typeof v === "symbol")) continue;
         const attrName = k === "className" ? "class" : k === "htmlFor" ? "for" : k;
         if (attrName === "style") {
           const st = formatStyle(v);
@@ -510,7 +736,13 @@ async function renderNode(node, ctx) {
       }
     }
     if (VOID_TAGS.has(type.toLowerCase())) {
-      return html + ">";
+      const fullTag = html + ">";
+      if ((type === "meta" || type === "link") && !(props && props.itemProp)) {
+        const key = type === "link" && props?.href ? `link|${props.rel || ""}|${props.href}` : `meta|${fullTag}`;
+        _pushHeadTag(key, fullTag);
+        return "";
+      }
+      return fullTag;
     }
     html += ">";
     if (innerHTML !== null) {
@@ -519,6 +751,18 @@ async function renderNode(node, ctx) {
       html += await renderNode(props.children, ctx);
     }
     html += `</${type}>`;
+    if (type === "title" && !(props && props.itemProp)) {
+      _pushHeadTag("title|" + html, html);
+      return "";
+    }
+    if (type === "style" && props && props.href && props.precedence != null) {
+      _pushHeadTag("inline-style|" + props.href, html);
+      return "";
+    }
+    if (type === "script" && props && props.async && props.src) {
+      _pushHeadTag("script|" + props.src, html);
+      return "";
+    }
     return html;
   }
   return "";
@@ -572,7 +816,25 @@ function renderTagAttrs(props, defaults = {}) {
   return out;
 }
 
-export async function renderRSCRoute({ Layouts = [], Page, Slots = {}, generateMetadata, metadata, params = {}, searchParams = {}, entryJS = "", entryCSS = "", fontPreloads = [], modulePreloads = [], title = "Native Next App", dataMode = false }) {
+export async function renderRSCRoute(opts) {
+  const ac = new AbortController();
+  const store = { map: new WeakMap(), ac };
+  let keepAliveForStream = false;
+  try {
+    return await _cacheALS.run(store, async () => {
+      const res = await _renderRSCRouteInner(opts, ac);
+      if (res && res.__nnStreaming) {
+        keepAliveForStream = true;
+        return res.response;
+      }
+      return res;
+    });
+  } finally {
+    if (!keepAliveForStream) ac.abort();
+  }
+}
+
+async function _renderRSCRouteInner({ Layouts = [], Page, Slots = {}, generateMetadata, metadata, params = {}, searchParams = {}, entryJS = "", entryCSS = "", fontPreloads = [], modulePreloads = [], title = "Native Next App", dataMode = false }, ac) {
   const ctx = { nextPromiseId: 0, pending: [], htmlProps: null, bodyProps: null };
   const routeProps = {
     params: Promise.resolve(params || {}),
@@ -662,7 +924,9 @@ export async function renderRSCRoute({ Layouts = [], Page, Slots = {}, generateM
   const jsTag = entryJS ? `<script type="module" src="${escAttr(entryJS)}"></script>` : "";
   const htmlAttrs = renderTagAttrs(ctx.htmlProps, { lang: "en" });
   const bodyAttrs = renderTagAttrs(ctx.bodyProps, {});
-  const headHTML = `<!DOCTYPE html><html${htmlAttrs}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escHTML(resolvedTitle)}</title>${metaTags}${preloadTags}${cssTag}${STREAM_BOOTSTRAP}</head><body${bodyAttrs}><div id="__nn" data-nn-rsc="1">${bodyHTML}</div>${jsTag}`;
+  const store = _cacheALS.getStore();
+  const hoistedHead = store && store.headTags ? store.headTags.join("") : "";
+  const headHTML = `<!DOCTYPE html><html${htmlAttrs}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escHTML(resolvedTitle)}</title>${metaTags}${hoistedHead}${preloadTags}${cssTag}${STREAM_BOOTSTRAP}</head><body${bodyAttrs}><div id="__nn" data-nn-rsc="1">${bodyHTML}</div>${jsTag}`;
 
   if (ctx.pending.length === 0) {
     return new Response(headHTML + "</body></html>", {
@@ -674,30 +938,47 @@ export async function renderRSCRoute({ Layouts = [], Page, Slots = {}, generateM
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
-      controller.enqueue(encoder.encode(headHTML));
-      await Promise.all(
-        ctx.pending.map(async ({ id, promise }) => {
-          try {
-            const val = await promise;
-            controller.enqueue(encoder.encode(`<script>window.__nn.resolve(${id},${safeJSON(val)});</script>\n`));
-          } catch (e) {
-            controller.enqueue(encoder.encode(`<script>window.__nn.reject(${id},${safeJSON(String(e?.message || e))});</script>\n`));
-          }
-        })
-      );
-      controller.enqueue(encoder.encode("</body></html>"));
-      controller.close();
+      try {
+        controller.enqueue(encoder.encode(headHTML));
+        await Promise.all(
+          ctx.pending.map(async ({ id, promise }) => {
+            try {
+              const val = await promise;
+              controller.enqueue(encoder.encode(`<script>window.__nn.resolve(${id},${safeJSON(val)});</script>\n`));
+            } catch (e) {
+              controller.enqueue(encoder.encode(`<script>window.__nn.reject(${id},${safeJSON(String(e?.message || e))});</script>\n`));
+            }
+          })
+        );
+        controller.enqueue(encoder.encode("</body></html>"));
+        controller.close();
+      } finally {
+        if (ac) ac.abort();
+      }
     },
   });
 
-  return new Response(stream, {
-    status: 200,
-    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
-  });
+  return {
+    __nnStreaming: true,
+    response: new Response(stream, {
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+    }),
+  };
 }
 
 // Compile-time full raw HTML renderer for static routes (SSG).
-export async function renderStaticPage({ urlPath = "/", Layouts = [], Page, Slots = {}, metadata, entryJS = "", entryCSS = "", fontPreloads = [], modulePreloads = [], title = "Native Next App", desc = "" }) {
+export async function renderStaticPage(opts) {
+  const ac = new AbortController();
+  const store = { map: new WeakMap(), ac };
+  try {
+    return await _cacheALS.run(store, () => _renderStaticPageInner(opts));
+  } finally {
+    ac.abort();
+  }
+}
+
+async function _renderStaticPageInner({ urlPath = "/", Layouts = [], Page, Slots = {}, metadata, entryJS = "", entryCSS = "", fontPreloads = [], modulePreloads = [], title = "Native Next App", desc = "" }) {
   __setSsgPathname(urlPath);
   const ctx = { nextPromiseId: 0, pending: [], htmlProps: null, bodyProps: null };
   const routeProps = {
@@ -745,6 +1026,8 @@ export async function renderStaticPage({ urlPath = "/", Layouts = [], Page, Slot
   const jsTag = entryJS ? `<script type="module" src="${escAttr(entryJS)}"></script>` : "";
   const htmlAttrs = renderTagAttrs(ctx.htmlProps, { lang: "en" });
   const bodyAttrs = renderTagAttrs(ctx.bodyProps, {});
-  const fullHTML = `<!DOCTYPE html><html${htmlAttrs}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escHTML(resolvedTitle)}</title>${descTag}${metaTags}${preloadTags}${gfontTags}${cssTag}</head><body${bodyAttrs}><div id="__nn" data-nn-ssg="1" data-nn-route="${escAttr(urlPath)}">${bodyHTML}</div>${jsTag}</body></html>`;
+  const store = _cacheALS.getStore();
+  const hoistedHead = store && store.headTags ? store.headTags.join("") : "";
+  const fullHTML = `<!DOCTYPE html><html${htmlAttrs}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escHTML(resolvedTitle)}</title>${descTag}${metaTags}${hoistedHead}${preloadTags}${gfontTags}${cssTag}</head><body${bodyAttrs}><div id="__nn" data-nn-ssg="1" data-nn-route="${escAttr(urlPath)}">${bodyHTML}</div>${jsTag}</body></html>`;
   return { html: fullHTML, title: resolvedTitle };
 }

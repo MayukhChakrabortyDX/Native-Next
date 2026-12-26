@@ -143,9 +143,17 @@ func RunWithProgress(g *understand.ProjectGraph, onProgress func(stage, label st
 						return
 					}
 
-					coalescedSrc, nCoalesced := compiler.CoalesceJSX(path, mod.Raw, candidates)
+					var inlineActs []compiler.ServerAction
+					rawSrc := mod.Raw
+					if iActs, iRewritten, iOK := compiler.ExtractInlineServerActions(idPrefix, path, rawSrc); iOK {
+						inlineActs = iActs
+						rawSrc = iRewritten
+					}
+
+					coalescedSrc, nCoalesced := compiler.CoalesceJSX(path, rawSrc, candidates)
 					compiled := compiler.CompileFile(path, coalescedSrc)
 					mr := modResult{
+						actions:   inlineActs,
 						coalesced: nCoalesced,
 						templates: compiled.Templates,
 						signals:   compiled.Signals,

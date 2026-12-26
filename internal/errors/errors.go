@@ -2,6 +2,8 @@ package nccerr
 
 import (
 	"fmt"
+	"os"
+	"runtime/debug"
 	"strings"
 )
 
@@ -59,6 +61,9 @@ func Wrap(code, layer, context string, err error) *InternalError {
 
 // FromPanic converts an unexpected recovered panic value into NCC-INT-9001.
 func FromPanic(recovered any) *InternalError {
+	if os.Getenv("NCC_VERBOSE") == "1" {
+		fmt.Fprintf(os.Stderr, "\n[NCC-INT-9001 stack]\n%s\n", debug.Stack())
+	}
 	return &InternalError{
 		Code:    CodePanic,
 		Layer:   "runtime",

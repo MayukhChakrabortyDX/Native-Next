@@ -11,54 +11,33 @@ import (
 
 // RenderStaticRoute produces pre-rendered HTML for a component file with deterministic
 // hydration markers (`<!>` / `data-nn-h`) matching the client <template> walk 1:1.
-// Component tags are expanded recursively using the supplied lookup map (abs path or import).
-func RenderStaticRoute(filename, src string, resolveComp func(fromFile, importName string) (string, string, bool)) string {
-	// Parse imports and initial signal values via official TypeScript/tsc AST (zero heuristics)
-	sfInit := tsshim.ParseFile(filename, src)
-	compImports := map[string]string{} // localName -> import specifier
-	for _, imp := range tsshim.ExtractImports(sfInit) {
-		if imp.IsSideOnly || !strings.HasPrefix(imp.Specifier, ".") {
-			continue
-		}
-		if imp.DefaultName != "" && len(imp.Named) == 0 && imp.NamespaceName == "" {
-			compImports[imp.DefaultName] = imp.Specifier
-		}
-	}
-
-	signals := map[string]string{}
-	for _, fn := range tsshim.TopLevelFunctions(sfInit) {
-		if fn.BodyStart < 0 || fn.BodyEnd > len(src) || fn.BodyStart >= fn.BodyEnd {
-			continue
-		}
-		for _, h := range tsshim.FindTopLevelHooks(src[fn.BodyStart+1 : fn.BodyEnd]) {
-			if h.Hook == "useState" && len(h.Bindings) >= 1 && h.Bindings[0] != "" && len(h.Args) >= 1 {
-				signals[h.Bindings[0]] = h.Args[0]
-			}
-		}
-	}
-	staticArrays := extractStaticArrays(src, signals)
-
-	// Find the top-level JSX return using the official TypeScript/tsc AST.
+func RenderStaticRoute(filename, src string, _ func(fromFile, importName string) (string, string, bool)) string {
+	// Parse initial signal values and top-level JSX return via official TypeScript/tsc AST.
 	sf := tsshim.ParseFile(filename, src)
+	signals := map[string]string{}
 	var node *jsxNode
 	for _, fn := range tsshim.TopLevelFunctions(sf) {
-		if isComponentTag(fn.Name) {
+		if fn.BodyStart >= 0 && fn.BodyEnd <= len(src) && fn.BodyStart < fn.BodyEnd {
+			for _, h := range tsshim.FindTopLevelHooks(src[fn.BodyStart+1 : fn.BodyEnd]) {
+				if h.Hook == "useState" && len(h.Bindings) >= 1 && h.Bindings[0] != "" && len(h.Args) >= 1 {
+					signals[h.Bindings[0]] = h.Args[0]
+				}
+			}
+		}
+		if node == nil && isComponentTag(fn.Name) {
 			if ret := findReturnedJSX(sf, fn.Node); ret != nil {
 				node = ret
-				break
 			}
 		}
 	}
 	if node == nil {
 		return ""
 	}
+	staticArrays := extractStaticArrays(src, signals)
 
 	ctx := &ssrContext{
-		file:         filename,
 		signals:      signals,
 		staticArrays: staticArrays,
-		compImports:  compImports,
-		resolveComp:  resolveComp,
 	}
 
 	var buf strings.Builder
@@ -102,11 +81,8 @@ func WrapLayoutHTML(layoutSrc, innerHTML string) string {
 }
 
 type ssrContext struct {
-	file         string
 	signals      map[string]string
 	staticArrays map[string][]staticItem
-	compImports  map[string]string
-	resolveComp  func(fromFile, importName string) (string, string, bool)
 	childrenHTML string
 	evID         int
 }

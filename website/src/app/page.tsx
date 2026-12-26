@@ -125,7 +125,7 @@ export default function HomePage() {
           <div>
             <h3 className="text-xs font-medium text-white">React 19 All-20-Primitives Gauntlet (3-Way)</h3>
             <p className="mt-0.5 text-xs text-[#666]">
-              All 19 React 19 hooks + <code className="font-mono text-[#888]">use()</code> · ~420 live components · 7/7 exact parity vs. Classic React 19 &amp; React Compiler
+              All 19 React 19 hooks + <code className="font-mono text-[#888]">use()</code> + React 19.2 features · ~420 live components · 8/8 exact parity vs. Classic React 19 &amp; React Compiler
             </p>
           </div>
           <Link
@@ -138,10 +138,10 @@ export default function HomePage() {
 
         <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-[#1c1c1c] bg-[#1c1c1c] sm:grid-cols-4">
           {[
-            ["3.61×", "vs Classic React 19", "67.21 ms vs 242.79 ms"],
-            ["1.78×", "vs React Compiler", "67.21 ms vs 119.44 ms"],
-            ["2.05×", "Lower peak heap", "5.16 MB vs 10.58 MB RC"],
-            ["-64.4%", "Smaller gzip JS", "25.98 KB vs 73.03 KB RC"],
+            ["4.60×", "vs Classic React 19", "74.92 ms vs 344.82 ms"],
+            ["2.38×", "vs React Compiler", "74.92 ms vs 178.47 ms"],
+            ["2.81×", "Lower peak heap", "2.60 MB vs 7.31 MB RC"],
+            ["-56.1%", "Smaller gzip JS", "32.87 KB vs 74.88 KB RC"],
           ].map(([stat, label, detail]) => (
             <div key={label} className="bg-black p-4">
               <div className="font-mono text-xl font-semibold tracking-tight text-white">{stat}</div>

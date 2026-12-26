@@ -48,10 +48,11 @@ type bitEffect struct {
 	dynDepsExpr string // optional runtime deps array expression
 }
 
-// bitMountEffect holds a passive effect's hoisted declaration and mount invocation.
+// bitMountEffect holds a passive/layout/insertion effect's hoisted declaration, mount call, and cleanup var.
 type bitMountEffect struct {
-	decl string
-	call string
+	decl  string
+	call  string
+	clVar string
 }
 
 // bitState holds shared component-level bitmask reduction metadata across childContext clones.
@@ -390,7 +391,7 @@ func (c *lowerContext) emitBitWatch(deps []string, fnBody string, walks *[]strin
 		c.bit.hasDynSubs = true
 		c.use("onCleanup")
 		*walks = append(*walks, fmt.Sprintf(
-			"const %s_e: [number, (_c?: number) => void] = [%d, %s]; _ds.push(%s_e); onCleanup(() => { const _di = _ds.indexOf(%s_e); if (_di >= 0) _ds.splice(_di, 1); });",
+			"const %s_e: [number, (_c?: number) => void] = [%d, %s]; _ds.push(%s_e); onCleanup(() => { const _di = _ds.indexOf(%s_e); if (_di >= 0) { const _dl = _ds.pop()!; if (_di < _ds.length) _ds[_di] = _dl; } });",
 			uVar, mask, uVar, uVar, uVar,
 		))
 	} else {
@@ -517,11 +518,8 @@ func (bs *bitState) emitFlushFn() string {
 				fmt.Fprintf(&b, "    %s(1);\n", u.fn)
 			}
 		}
-		if len(bs.layoutEffects) > 0 {
-			if len(bs.insertionEffects) == 0 {
-				b.WriteString("    const _c = 1;\n")
-			}
-			emitEffectPhase(&b, bs.layoutEffects, "_c", false)
+		if bs.hasStateLayoutEffects() {
+			b.WriteString("    if (!_el) $ql(_fll); _el |= 1;\n")
 		}
 		if bs.hasStateEffects() {
 			b.WriteString("    if (!_es) $qp(_fls); _es |= 1;\n")
@@ -556,7 +554,14 @@ func (bs *bitState) emitFlushFn() string {
 	if bs.hasDynSubs {
 		b.WriteString("    for (let _i = 0; _i < _ds.length; _i++) { if (_c & _ds[_i][0]) _ds[_i][1](_c); }\n")
 	}
-	emitEffectPhase(&b, bs.layoutEffects, "_c", false)
+	if bs.hasStateLayoutEffects() {
+		uMask, allState := bs.stateLayoutEffectsUnionMask()
+		if allState {
+			b.WriteString("    if (!_el) $ql(_fll); _el |= _c;\n")
+		} else if uMask > 0 {
+			fmt.Fprintf(&b, "    if (_c & %d) { if (!_el) $ql(_fll); _el |= _c; }\n", uMask)
+		}
+	}
 	if bs.hasStateEffects() {
 		uMask, allState := bs.stateEffectsUnionMask()
 		if allState {
@@ -565,6 +570,42 @@ func (bs *bitState) emitFlushFn() string {
 			fmt.Fprintf(&b, "    if (_c & %d) { if (!_es) $qp(_fls); _es |= _c; }\n", uMask)
 		}
 	}
+	b.WriteString("  };")
+	return b.String()
+}
+
+// hasStateLayoutEffects reports whether any state-driven layout effects exist.
+func (bs *bitState) hasStateLayoutEffects() bool {
+	for _, ef := range bs.layoutEffects {
+		if ef.stateMask != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// stateLayoutEffectsUnionMask returns the OR of all stateMasks in bs.layoutEffects.
+func (bs *bitState) stateLayoutEffectsUnionMask() (int, bool) {
+	u := 0
+	for _, ef := range bs.layoutEffects {
+		if ef.stateMask < 0 {
+			return -1, true
+		}
+		if ef.stateMask > 0 {
+			u |= ef.stateMask
+		}
+	}
+	return u, false
+}
+
+// emitStateLayoutEffectsFlushFn generates `_fll = (): void => { ... };` to run state-triggered
+// layout effects in global Phase 2.5 after all components finish DOM writes.
+func (bs *bitState) emitStateLayoutEffectsFlushFn() string {
+	var b strings.Builder
+	b.WriteString("const _fll = (): void => {\n")
+	b.WriteString("    if (_d < 0 || !_el) return;\n")
+	b.WriteString("    const _cm = _el; _el = 0;\n")
+	emitEffectPhase(&b, bs.layoutEffects, "_cm", false)
 	b.WriteString("  };")
 	return b.String()
 }
