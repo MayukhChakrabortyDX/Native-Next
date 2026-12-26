@@ -87,7 +87,7 @@ func evalNextConfigResolveAliases(projectDir, cfgPath string) map[string]string 
 	if err != nil {
 		return nil
 	}
-	tmpDir, err := os.MkdirTemp("", "ncc-nextcfg-*")
+	tmpDir, err := os.MkdirTemp("", "nat-nextcfg-*")
 	if err != nil {
 		return nil
 	}

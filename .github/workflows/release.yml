@@ -134,7 +134,7 @@ jobs:
       - name: Run unit & integration tests
         run: go test ./cmd/... ./internal/...
 
-      - name: Cross-compile ncc binaries
+      - name: Cross-compile nat binaries
         env:
           VERSION: ${{ needs.plan.outputs.version }}
           COMMIT: ${{ github.sha }}
@@ -160,9 +160,9 @@ jobs:
             if [ "$GOOS" = "windows" ]; then
               EXT=".exe"
             fi
-            OUT="dist/ncc_${VERSION}_${GOOS}_${GOARCH}${EXT}"
+            OUT="dist/nat_${VERSION}_${GOOS}_${GOARCH}${EXT}"
             echo "Building ${OUT} ..."
-            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags "$LDFLAGS" -o "$OUT" ./cmd/ncc
+            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags "$LDFLAGS" -o "$OUT" ./cmd/nat
           done
 
           (cd dist && sha256sum * > checksums.txt)
@@ -190,3 +190,37 @@ jobs:
             FLAGS+=(--prerelease)
           fi
           gh release create "$TAG" dist/* "${FLAGS[@]}"
+
+      - name: Set up Node.js for npm publish
+        if: ${{ secrets.NPM_TOKEN != '' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Stage & publish npm packages (@blissorg/native-next + 6 platform binaries)
+        if: ${{ secrets.NPM_TOKEN != '' }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          for target in "linux amd64" "linux arm64" "darwin amd64" "darwin arm64" "windows amd64" "windows arm64"; do
+            read -r GOOS GOARCH <<< "$target"
+            EXT=""
+            if [ "$GOOS" = "windows" ]; then EXT=".exe"; fi
+            cp "dist/nat_${VERSION}_${GOOS}_${GOARCH}${EXT}" "dist/nat-${GOOS}-${GOARCH}${EXT}"
+          done
+
+          node scripts/stage-npm.mjs "$VERSION"
+
+          TAG_ARGS=()
+          if [ "$PRERELEASE" = "true" ]; then
+            TAG_ARGS=(--tag next)
+          fi
+
+          for pkg in native-next-linux-x64 native-next-linux-arm64 native-next-darwin-x64 native-next-darwin-arm64 native-next-win32-x64 native-next-win32-arm64 native-next; do
+            echo "Publishing ${pkg}@${VERSION} ..."
+            (cd "dist/npm/${pkg}" && npm publish --access public "${TAG_ARGS[@]}")
+          done

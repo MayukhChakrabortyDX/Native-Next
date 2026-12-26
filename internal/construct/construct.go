@@ -102,7 +102,7 @@ func AssembleToWithProgress(g *understand.ProjectGraph, tr *transform.Result, ou
 		return nil, nccerr.Wrap(nccerr.CodeConstruct, "construct", "mkdir static/_nn", err)
 	}
 
-	stageDir, err := os.MkdirTemp("", "ncc-stage-*")
+	stageDir, err := os.MkdirTemp("", "nat-stage-*")
 	if err != nil {
 		return nil, nccerr.Wrap(nccerr.CodeConstruct, "construct", "create stage dir", err)
 	}
@@ -158,7 +158,7 @@ func AssembleToWithProgress(g *understand.ProjectGraph, tr *transform.Result, ou
 	report("runtime & shims", true)
 
 	// 2. Write transformed TypeScript modules + strict ambient declarations
-	ambientPath := filepath.Join(rtDir, "ncc.d.ts")
+	ambientPath := filepath.Join(rtDir, "nat.d.ts")
 	if err := os.WriteFile(ambientPath, []byte(nccAmbientDTS), 0o644); err != nil {
 		return nil, nccerr.Wrap(nccerr.CodeConstruct, "construct", ambientPath, err)
 	}

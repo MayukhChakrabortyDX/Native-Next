@@ -3,12 +3,12 @@ import type { ReactNode } from "react";
 type BadgeVariant = "default" | "success" | "warning" | "error" | "blue" | "orange";
 
 const STYLES: Record<BadgeVariant, string> = {
-  default: "bg-white/[0.04] text-[#a1a1a1] border-[#2e2e2e]",
-  success: "bg-[#50e3c2]/10 text-[#50e3c2] border-[#50e3c2]/25",
-  warning: "bg-[#f5a623]/10 text-[#f5a623] border-[#f5a623]/25",
-  error: "bg-[#ee0000]/10 text-[#ff6166] border-[#ee0000]/25",
-  blue: "bg-[#3b62e8]/10 text-[#6b8eff] border-[#3b62e8]/30",
-  orange: "bg-[#ff5e1a]/10 text-[#ff7a3d] border-[#ff5e1a]/30",
+  default: "bg-[#f4f4f5] text-[#52525b] border-[#e4e4e7]",
+  success: "bg-[#10b981]/10 text-[#047857] border-[#10b981]/25",
+  warning: "bg-[#f59e0b]/10 text-[#b45309] border-[#f59e0b]/25",
+  error: "bg-[#f43f5e]/10 text-[#e11d48] border-[#f43f5e]/25",
+  blue: "bg-[#8b5cf6]/10 text-[#7c3aed] border-[#8b5cf6]/25",
+  orange: "bg-[#f59e0b]/10 text-[#b45309] border-[#f59e0b]/25",
 };
 
 export function Badge({
@@ -22,7 +22,7 @@ export function Badge({
 }) {
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium tracking-tight ${STYLES[variant]} ${className}`}
+      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-medium tracking-tight ${STYLES[variant]} ${className}`}
     >
       {children}
     </span>

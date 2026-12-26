@@ -4,7 +4,7 @@ A fully reproducible, 1-command stress benchmark comparing **identical un-memoiz
 
 1. **Classic React 19** (Vite production build)
 2. **React 19 + React Compiler** (`babel-plugin-react-compiler`)
-3. **Native Next (`ncc`)** (Bitmask AOT compiler)
+3. **Native Next (`nat`)** (Bitmask AOT compiler)
 
 ## What It Exercises (~420 Live Components)
 Every single one of the **19 React 19 hooks + `use(Context | Promise)`**:
@@ -28,8 +28,8 @@ Every single one of the **19 React 19 hooks + `use(Context | Promise)`**:
 From the repository root:
 
 ```bash
-# 1. Build ncc (if not already built)
-go build -o ncc ./cmd/ncc
+# 1. Build nat (if not already built)
+go build -o nat ./cmd/nat
 
 # 2. Install benchmark dependencies & run (1 warmup + 3-run median in Headless Chrome CDP)
 cd benchmarks/react19-gauntlet

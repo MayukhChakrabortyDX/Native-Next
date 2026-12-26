@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * Native Next (ncc) — Standardised Benchmark Harness
+ * Native Next (nat) — Standardised Benchmark Harness
  *
- * Reproducibly benchmarks `next build` vs. `ncc compile` across open-source
+ * Reproducibly benchmarks `next build` vs. `nat compile` across open-source
  * Next.js 16 + React 19 App Router repositories.
  *
  * Usage:
@@ -19,7 +19,7 @@ import { gzipSync } from "node:zlib";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const TESTS_DIR = join(ROOT, "tests");
-const NCC_BIN = join(ROOT, process.platform === "win32" ? "ncc.exe" : "ncc");
+const NAT_BIN = join(ROOT, process.platform === "win32" ? "nat.exe" : "nat");
 const NPM_CMD = process.platform === "win32" ? "npm.cmd" : "npm";
 const NPX_CMD = process.platform === "win32" ? "npx.cmd" : "npx";
 
@@ -163,8 +163,8 @@ function fmtSec(ms) {
 }
 
 function main() {
-  if (!existsSync(NCC_BIN)) {
-    console.error(`ncc binary not found at ${NCC_BIN}. Run: go build -o ncc.exe ./cmd/ncc`);
+  if (!existsSync(NAT_BIN)) {
+    console.error(`nat binary not found at ${NAT_BIN}. Run: go build -o nat.exe ./cmd/nat`);
     process.exit(1);
   }
   mkdirSync(TESTS_DIR, { recursive: true });
@@ -202,13 +202,13 @@ function main() {
     const nextStatic = nextRun.ok ? measureStaticDir(join(t.dir, ".next", "static")) : null;
     console.log(`     next build: exit=${nextRun.exitCode} in ${fmtSec(nextRun.ms)}${nextStatic ? ` | js=${fmtKB(nextStatic.jsRawBytes)} (${fmtKB(nextStatic.jsGzipBytes)} gz, ${nextStatic.jsCount} files)` : ""}`);
 
-    // 2. Clean Native Next (ncc) build
+    // 2. Clean Native Next (nat) build
     const nccOut = join(t.dir, "fast_build");
     rmSync(nccOut, { recursive: true, force: true });
-    console.log("  -> ncc compile ...");
-    const nccRun = runTimed(NCC_BIN, ["compile", t.dir, "-o", nccOut], ROOT);
+    console.log("  -> nat compile ...");
+    const nccRun = runTimed(NAT_BIN, ["compile", t.dir, "-o", nccOut], ROOT);
     const nccStatic = nccRun.ok ? measureStaticDir(join(nccOut, "static")) : null;
-    console.log(`     ncc compile: exit=${nccRun.exitCode} in ${fmtSec(nccRun.ms)}${nccStatic ? ` | js=${fmtKB(nccStatic.jsRawBytes)} (${fmtKB(nccStatic.jsGzipBytes)} gz, ${nccStatic.jsCount} files)` : ""}`);
+    console.log(`     nat compile: exit=${nccRun.exitCode} in ${fmtSec(nccRun.ms)}${nccStatic ? ` | js=${fmtKB(nccStatic.jsRawBytes)} (${fmtKB(nccStatic.jsGzipBytes)} gz, ${nccStatic.jsCount} files)` : ""}`);
 
     results.push({
       name: t.name,
@@ -216,7 +216,7 @@ function main() {
       repo: t.repo,
       meta,
       next: { ...nextRun, static: nextStatic },
-      ncc: { ...nccRun, static: nccStatic },
+      nat: { ...nccRun, static: nccStatic },
     });
   }
 
@@ -240,9 +240,9 @@ function main() {
 
   // Emit standardised BENCHMARKS.md
   const md = [];
-  md.push("# Native Next (`ncc`) — Standardised Benchmarks");
+  md.push("# Native Next (`nat`) — Standardised Benchmarks");
   md.push("");
-  md.push("Reproducible `next build` vs. `ncc compile` comparison across open-source **Next.js 16 + React 19** App Router applications.");
+  md.push("Reproducible `next build` vs. `nat compile` comparison across open-source **Next.js 16 + React 19** App Router applications.");
   md.push("");
   md.push("## Environment & Reproduction");
   md.push("");
@@ -252,25 +252,25 @@ function main() {
   md.push("- **Methodology:** Cold output directories (`.next/` and `fast_build/` deleted before each run); `NEXT_TELEMETRY_DISABLED=1`; static JS/CSS/font sizes measured recursively on `.next/static` vs. `fast_build/static` (raw + `zlib.gzipSync`).");
   md.push("");
   md.push("```bash");
-  md.push("go build -o ncc.exe ./cmd/ncc");
+  md.push("go build -o nat.exe ./cmd/nat");
   md.push("node scripts/benchmark.mjs --setup");
   md.push("```");
   md.push("");
   md.push("## Results");
   md.push("");
-  md.push("| Project | Stack | Files | `next build` | `ncc compile` | Speedup | Next JS (raw / gz) | `ncc` JS (raw / gz) | JS Reduction |");
+  md.push("| Project | Stack | Files | `next build` | `nat compile` | Speedup | Next JS (raw / gz) | `nat` JS (raw / gz) | JS Reduction |");
   md.push("|---|---|---:|---:|---:|---:|---:|---:|---:|");
 
   for (const r of results) {
     const stack = `Next ${r.meta.nextVersion} / React ${r.meta.reactVersion}`;
     const nextTime = r.next.ok ? fmtSec(r.next.ms) : `FAIL (${fmtSec(r.next.ms)})`;
-    const nccTime = r.ncc.ok ? fmtSec(r.ncc.ms) : `FAIL (${fmtSec(r.ncc.ms)})`;
-    const speedup = r.next.ok && r.ncc.ok ? `${(r.next.ms / r.ncc.ms).toFixed(1)}×` : "—";
+    const nccTime = r.nat.ok ? fmtSec(r.nat.ms) : `FAIL (${fmtSec(r.nat.ms)})`;
+    const speedup = r.next.ok && r.nat.ok ? `${(r.next.ms / r.nat.ms).toFixed(1)}×` : "—";
     const nextJS = r.next.static ? `${fmtKB(r.next.static.jsRawBytes)} / ${fmtKB(r.next.static.jsGzipBytes)}` : "—";
-    const nccJS = r.ncc.static ? `${fmtKB(r.ncc.static.jsRawBytes)} / ${fmtKB(r.ncc.static.jsGzipBytes)}` : "—";
+    const nccJS = r.nat.static ? `${fmtKB(r.nat.static.jsRawBytes)} / ${fmtKB(r.nat.static.jsGzipBytes)}` : "—";
     const jsRed =
-      r.next.static && r.ncc.static && r.next.static.jsRawBytes > 0
-        ? `${(((r.next.static.jsRawBytes - r.ncc.static.jsRawBytes) / r.next.static.jsRawBytes) * 100).toFixed(1)}%`
+      r.next.static && r.nat.static && r.next.static.jsRawBytes > 0
+        ? `${(((r.next.static.jsRawBytes - r.nat.static.jsRawBytes) / r.next.static.jsRawBytes) * 100).toFixed(1)}%`
         : "—";
     md.push(
       `| **${r.label}** (\`${r.meta.commit}\`) | ${stack} | ${r.meta.tsFiles} | ${nextTime} | ${nccTime} | **${speedup}** | ${nextJS} | ${nccJS} | **${jsRed}** |`
@@ -291,13 +291,13 @@ function main() {
     } else if (r.next.tail) {
       md.push("  ```text\n" + r.next.tail + "\n  ```");
     }
-    md.push(`- **Native Next (\`ncc\`):** ${r.ncc.ok ? `PASS in ${fmtSec(r.ncc.ms)}` : `FAIL (exit ${r.ncc.exitCode}) in ${fmtSec(r.ncc.ms)}`}`);
-    if (r.ncc.static) {
+    md.push(`- **Native Next (\`nat\`):** ${r.nat.ok ? `PASS in ${fmtSec(r.nat.ms)}` : `FAIL (exit ${r.nat.exitCode}) in ${fmtSec(r.nat.ms)}`}`);
+    if (r.nat.static) {
       md.push(
-        `  - JS: \`${fmtKB(r.ncc.static.jsRawBytes)}\` raw / \`${fmtKB(r.ncc.static.jsGzipBytes)}\` gz (${r.ncc.static.jsCount} files) · CSS: \`${fmtKB(r.ncc.static.cssRawBytes)}\` raw / \`${fmtKB(r.ncc.static.cssGzipBytes)}\` gz (${r.ncc.static.cssCount} files) · Fonts: ${r.ncc.static.fontCount} (${fmtKB(r.ncc.static.fontRawBytes)})`
+        `  - JS: \`${fmtKB(r.nat.static.jsRawBytes)}\` raw / \`${fmtKB(r.nat.static.jsGzipBytes)}\` gz (${r.nat.static.jsCount} files) · CSS: \`${fmtKB(r.nat.static.cssRawBytes)}\` raw / \`${fmtKB(r.nat.static.cssGzipBytes)}\` gz (${r.nat.static.cssCount} files) · Fonts: ${r.nat.static.fontCount} (${fmtKB(r.nat.static.fontRawBytes)})`
       );
-    } else if (r.ncc.tail) {
-      md.push("  ```text\n" + r.ncc.tail + "\n  ```");
+    } else if (r.nat.tail) {
+      md.push("  ```text\n" + r.nat.tail + "\n  ```");
     }
     md.push("");
   }

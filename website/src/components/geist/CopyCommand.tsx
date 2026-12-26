@@ -20,16 +20,16 @@ export function CopyCommand({ command }: { command: string }) {
     <button
       type="button"
       onClick={handleCopy}
-      className="group inline-flex h-10 items-center gap-3 rounded-md border border-[#2e2e2e] bg-[#0a0a0a] px-4 font-mono text-xs text-[#ededed] transition-colors hover:border-[#555]"
+      className="group inline-flex h-11 items-center gap-3 rounded-full border border-[#e4e4e7] bg-white px-4 font-mono text-xs text-[#09090b] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-all hover:border-[#d4d4d8] hover:bg-[#f4f4f5]"
       aria-label={`Copy command ${command}`}
     >
-      <Terminal className="h-3.5 w-3.5 text-[#888]" />
-      <span className="text-[#888]">$</span>
+      <Terminal className="h-3.5 w-3.5 text-[#71717a]" />
+      <span className="text-[#a1a1aa]">$</span>
       <span>{command}</span>
       {copied ? (
-        <Check className="ml-1 h-3.5 w-3.5 text-[#50e3c2]" />
+        <Check className="ml-1 h-3.5 w-3.5 text-[#047857]" />
       ) : (
-        <Copy className="ml-1 h-3.5 w-3.5 text-[#666] transition-colors group-hover:text-white" />
+        <Copy className="ml-1 h-3.5 w-3.5 text-[#a1a1aa] transition-colors group-hover:text-[#09090b]" />
       )}
     </button>
   );

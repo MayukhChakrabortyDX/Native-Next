@@ -5,7 +5,7 @@
  * Compares IDENTICAL un-memoized React 19 source (`src/GauntletApp.tsx`) across:
  *   1. Classic React 19 (Vite production build)
  *   2. React 19 + React Compiler (`babel-plugin-react-compiler`)
- *   3. Native Next (`ncc` Bitmask AOT)
+ *   3. Native Next (`nat` Bitmask AOT)
  *
  * Exercises ALL 19 React 19 hooks + `use(Context | Promise)` across ~420 live components
  * and verifies 100% 3-way DOM/state/cleanup parity plus forced-GC memory profiling.
@@ -25,7 +25,7 @@ import zlib from "node:zlib";
 
 const BENCH_DIR = import.meta.dirname;
 const ROOT = path.resolve(BENCH_DIR, "..", "..");
-const NCC_BIN = process.env.NCC_BIN || path.join(ROOT, process.platform === "win32" ? "ncc.exe" : "ncc");
+const NAT_BIN = process.env.NAT_BIN || path.join(ROOT, process.platform === "win32" ? "nat.exe" : "nat");
 const SKIP_BUILD = process.argv.includes("--skip-build");
 const RUNS_ARG = process.argv.find((a) => a.startsWith("--runs="));
 const RUNS = RUNS_ARG ? Math.max(1, parseInt(RUNS_ARG.split("=")[1], 10) || 3) : 3;
@@ -430,8 +430,8 @@ async function runMedian(debugPort, url, label) {
 }
 
 async function main() {
-  if (!existsSync(NCC_BIN)) {
-    throw new Error(`ncc binary not found at ${NCC_BIN}. Run "go build -o ncc ./cmd/ncc" first or set NCC_BIN.`);
+  if (!existsSync(NAT_BIN)) {
+    throw new Error(`nat binary not found at ${NAT_BIN}. Run "go build -o nat ./cmd/nat" first or set NAT_BIN.`);
   }
 
   if (!SKIP_BUILD) {
@@ -439,20 +439,20 @@ async function main() {
     execSync(process.platform === "win32" ? "npm.cmd run build" : "npm run build", { cwd: BENCH_DIR, stdio: "inherit" });
     console.log("2/3 Building React 19 + React Compiler (babel-plugin-react-compiler)...");
     execSync(process.platform === "win32" ? "npm.cmd run build:compiled" : "npm run build:compiled", { cwd: BENCH_DIR, stdio: "inherit" });
-    console.log("3/3 Compiling with Native Next (ncc)...");
-    execSync(`"${NCC_BIN}" compile "${BENCH_DIR}"`, { cwd: ROOT, stdio: "inherit" });
+    console.log("3/3 Compiling with Native Next (nat)...");
+    execSync(`"${NAT_BIN}" compile "${BENCH_DIR}"`, { cwd: ROOT, stdio: "inherit" });
   }
 
   const bundles = {
     classicReact: measureJS(path.join(BENCH_DIR, "dist", "assets")),
     reactCompiler: measureJS(path.join(BENCH_DIR, "dist-compiled", "assets")),
-    ncc: measureJS(path.join(BENCH_DIR, ".vercel", "output", "static", "_nn")),
+    nat: measureJS(path.join(BENCH_DIR, ".vercel", "output", "static", "_nn")),
   };
 
   const srvClassic = await startStaticServer(path.join(BENCH_DIR, "dist"), 4611);
   const srvCompiled = await startStaticServer(path.join(BENCH_DIR, "dist-compiled"), 4613);
-  const nccProc = spawn(NCC_BIN, ["start", BENCH_DIR, "-p", "4612"], { cwd: ROOT, stdio: "ignore" });
-  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "ncc-gauntlet-"));
+  const nccProc = spawn(NAT_BIN, ["start", BENCH_DIR, "-p", "4612"], { cwd: ROOT, stdio: "ignore" });
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "nat-gauntlet-"));
   const chrome = spawn(findChrome(), [
     "--headless=new", "--remote-debugging-port=9297", `--user-data-dir=${tmpDir}`, "--disable-gpu", "--no-sandbox", "about:blank",
   ], { stdio: "ignore" });
@@ -462,14 +462,14 @@ async function main() {
     console.log(`\nRunning Headless Chrome CDP Gauntlet (1 warmup + ${RUNS}-run median)...`);
     const classic = await runMedian(9297, "http://127.0.0.1:4611/", "Classic React 19");
     const compiler = await runMedian(9297, "http://127.0.0.1:4613/", "React 19 + React Compiler");
-    const ncc = await runMedian(9297, "http://127.0.0.1:4612/", "Native Next (ncc)");
+    const nat = await runMedian(9297, "http://127.0.0.1:4612/", "Native Next (nat)");
 
     console.log("\n=== REACT 19 ALL-20-PRIMITIVES GAUNTLET (Median of " + RUNS + " runs) ===");
-    console.log("Phase".padEnd(40), "| Classic  | R-Comp   | NCC AOT  | vs Classic | vs R-Comp | Parity");
+    console.log("Phase".padEnd(40), "| Classic  | R-Comp   | nat AOT  | vs Classic | vs R-Comp | Parity");
     console.log("-".repeat(108));
     let parityPass = 0;
     for (let i = 0; i < classic.phases.length; i++) {
-      const a = classic.phases[i], b = compiler.phases[i], c = ncc.phases[i];
+      const a = classic.phases[i], b = compiler.phases[i], c = nat.phases[i];
       const vsA = c.scriptMs > 0 ? (a.scriptMs / c.scriptMs).toFixed(2) + "x" : "inf";
       const vsB = c.scriptMs > 0 ? (b.scriptMs / c.scriptMs).toFixed(2) + "x" : "inf";
       const ok = a.check === c.check && b.check === c.check;
@@ -481,26 +481,26 @@ async function main() {
       if (!ok) {
         console.log(`    Classic : ${a.check}`);
         console.log(`    R-Comp  : ${b.check}`);
-        console.log(`    NCC AOT : ${c.check}`);
+        console.log(`    nat AOT : ${c.check}`);
       }
     }
     console.log("-".repeat(108));
-    const totVsA = (classic.totalScriptMs / ncc.totalScriptMs).toFixed(2) + "x";
-    const totVsB = (compiler.totalScriptMs / ncc.totalScriptMs).toFixed(2) + "x";
+    const totVsA = (classic.totalScriptMs / nat.totalScriptMs).toFixed(2) + "x";
+    const totVsB = (compiler.totalScriptMs / nat.totalScriptMs).toFixed(2) + "x";
     console.log(
       "TOTAL V8 SCRIPT DURATION".padEnd(40),
-      `| ${(classic.totalScriptMs + "ms").padStart(8)} | ${(compiler.totalScriptMs + "ms").padStart(8)} | ${(ncc.totalScriptMs + "ms").padStart(8)} | ${totVsA.padStart(10)} | ${totVsB.padStart(9)} | ${parityPass}/${classic.phases.length}`
+      `| ${(classic.totalScriptMs + "ms").padStart(8)} | ${(compiler.totalScriptMs + "ms").padStart(8)} | ${(nat.totalScriptMs + "ms").padStart(8)} | ${totVsA.padStart(10)} | ${totVsB.padStart(9)} | ${parityPass}/${classic.phases.length}`
     );
 
     console.log("\n=== FORCED-GC MEMORY PROFILE ===");
-    console.log("Metric".padEnd(32), "| Classic  | R-Comp   | NCC AOT  | NCC vs R-Comp");
+    console.log("Metric".padEnd(32), "| Classic  | R-Comp   | nat AOT  | nat vs R-Comp");
     console.log("-".repeat(82));
     const memRows = [
-      ["Baseline Heap (pre-mount, GC)", classic.memory.baselineMB, compiler.memory.baselineMB, ncc.memory.baselineMB],
-      ["Mounted Retained Heap (GC)", classic.memory.mountedMB, compiler.memory.mountedMB, ncc.memory.mountedMB],
-      ["Peak Working Heap (stress)", classic.memory.peakMB, compiler.memory.peakMB, ncc.memory.peakMB],
-      ["Post-Unmount Retained Heap (GC)", classic.memory.postUnmountMB, compiler.memory.postUnmountMB, ncc.memory.postUnmountMB],
-      ["Post-Unmount Leak Delta", classic.memory.leakDeltaMB, compiler.memory.leakDeltaMB, ncc.memory.leakDeltaMB],
+      ["Baseline Heap (pre-mount, GC)", classic.memory.baselineMB, compiler.memory.baselineMB, nat.memory.baselineMB],
+      ["Mounted Retained Heap (GC)", classic.memory.mountedMB, compiler.memory.mountedMB, nat.memory.mountedMB],
+      ["Peak Working Heap (stress)", classic.memory.peakMB, compiler.memory.peakMB, nat.memory.peakMB],
+      ["Post-Unmount Retained Heap (GC)", classic.memory.postUnmountMB, compiler.memory.postUnmountMB, nat.memory.postUnmountMB],
+      ["Post-Unmount Leak Delta", classic.memory.leakDeltaMB, compiler.memory.leakDeltaMB, nat.memory.leakDeltaMB],
     ];
     for (const [label, a, b, c] of memRows) {
       const ratio = c > 0 ? (b / c).toFixed(2) + "x lower" : "—";
@@ -510,7 +510,7 @@ async function main() {
     console.log("\n=== CLIENT JS BUNDLE SIZE ===");
     console.log("Classic React 19 :", bundles.classicReact);
     console.log("React Compiler   :", bundles.reactCompiler);
-    console.log("Native Next (ncc):", bundles.ncc);
+    console.log("Native Next (nat):", bundles.nat);
 
     const payload = {
       generatedAt: new Date().toISOString(),
@@ -519,7 +519,7 @@ async function main() {
       bundles,
       classic,
       compiler,
-      ncc,
+      nat,
     };
     writeFileSync(path.join(BENCH_DIR, "results.json"), JSON.stringify(payload, null, 2));
     console.log("\nSaved results to benchmarks/react19-gauntlet/results.json");

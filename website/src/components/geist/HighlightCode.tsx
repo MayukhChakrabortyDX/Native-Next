@@ -28,7 +28,7 @@ const TOKEN_CLASSES: Record<Token["type"], string> = {
   type: "text-[#9cb3d8]",
   tag: "text-[#7da0ff]",
   punct: "text-[#7a7a85]",
-  runtime: "text-[#6b8eff]",
+  runtime: "text-[#c4b5fd]",
   flag: "text-[#e5b887]",
 };
 
@@ -64,9 +64,9 @@ const TS_TYPES = new Set([
   "Node",
 ]);
 
-const RUNTIME_PRIMITIVES = new Set(["$f", "$g", "$s", "$w", "$e", "$d"]);
+const RUNTIME_PRIMITIVES = new Set(["$f", "$g", "$s", "$w", "$e", "$d", "$q", "$ql", "$qp", "$fl", "$cx", "$ses", "$unmount", "$dispose"]);
 
-const SH_COMMANDS = new Set(["go", "ncc", "vercel", "npm", "pnpm", "bun"]);
+const SH_COMMANDS = new Set(["go", "nat", "vercel", "npm", "pnpm", "bun"]);
 
 function tokenizeTS(code: string): Token[] {
   const tokens: Token[] = [];

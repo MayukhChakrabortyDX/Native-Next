@@ -24,7 +24,7 @@ func main() {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintln(os.Stderr, nccerr.FromPanic(r).Error())
-			if os.Getenv("NCC_VERBOSE") == "1" {
+			if os.Getenv("NAT_VERBOSE") == "1" || os.Getenv("NCC_VERBOSE") == "1" {
 				debug.PrintStack()
 			}
 			os.Exit(1)
@@ -40,14 +40,14 @@ func main() {
 	case "compile":
 		opts, err := parseCompileArgs(os.Args[2:])
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "ncc compile: %v\n", err)
+			fmt.Fprintf(os.Stderr, "nat compile: %v\n", err)
 			os.Exit(1)
 		}
 		if opts.noLink {
-			_ = os.Setenv("NCC_NO_LINK", "1")
+			_ = os.Setenv("NAT_NO_LINK", "1")
 		}
 		if opts.verbose {
-			_ = os.Setenv("NCC_VERBOSE", "1")
+			_ = os.Setenv("NAT_VERBOSE", "1")
 		}
 		rep := progress.New(os.Stderr)
 		stats, err := build.CompileWithOptions(build.CompileOptions{
@@ -62,10 +62,10 @@ func main() {
 			}
 		}
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "ncc: %v\n", err)
+			fmt.Fprintf(os.Stderr, "nat: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("ncc compiled in %s -> %s\n", stats.Duration.Round(1000000), stats.OutputDir)
+		fmt.Printf("nat compiled in %s -> %s\n", stats.Duration.Round(1000000), stats.OutputDir)
 		fmt.Printf("  routes: %d | api: %d | actions: %d | css-mod: %d | files: %d | templates: %d | coalesced: %d | signals: %d | deps: %d pure / %d compat\n",
 			stats.Routes, stats.APIRoutes, stats.Actions, stats.CSSModules, stats.CompiledFile, stats.Templates, stats.Coalesced, stats.Signals, stats.PureDeps, stats.CompatDeps)
 		fmt.Printf("  js: %.2f KB | css: %.2f KB (ready for: vercel deploy --prebuilt)\n",
@@ -74,31 +74,32 @@ func main() {
 	case "start":
 		dir, port, rt, err := parseStartArgs(os.Args[2:])
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "ncc start: %v\n", err)
+			fmt.Fprintf(os.Stderr, "nat start: %v\n", err)
 			os.Exit(1)
 		}
 		if err := dev.ServeStaticWithRuntime(dir, port, rt); err != nil {
-			fmt.Fprintf(os.Stderr, "ncc start: %v\n", err)
+			fmt.Fprintf(os.Stderr, "nat start: %v\n", err)
 			os.Exit(1)
 		}
 
 	case "dev":
 		dir, port, err := parseDevArgs(os.Args[2:])
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "ncc dev: %v\n", err)
+			fmt.Fprintf(os.Stderr, "nat dev: %v\n", err)
 			os.Exit(1)
 		}
 		if err := dev.Server(dir, port); err != nil {
-			fmt.Fprintf(os.Stderr, "ncc dev: %v\n", err)
+			fmt.Fprintf(os.Stderr, "nat dev: %v\n", err)
 			os.Exit(1)
 		}
 
 	case "version", "-v", "--version":
 		if buildDate != "" {
-			fmt.Printf("ncc v%s (%s, %s)\n", strings.TrimPrefix(version, "v"), commit, buildDate)
+			fmt.Printf("nat v%s (%s, %s) — Native Next Compiler (A Bliss Product)\n", strings.TrimPrefix(version, "v"), commit, buildDate)
 		} else {
-			fmt.Printf("ncc v%s (%s) — Native Next Compiler\n", strings.TrimPrefix(version, "v"), commit)
+			fmt.Printf("nat v%s (%s) — Native Next Compiler (A Bliss Product)\n", strings.TrimPrefix(version, "v"), commit)
 		}
+		fmt.Println("https://native-next.vercel.app")
 
 	case "help", "-h", "--help":
 		printUsage()
@@ -269,13 +270,14 @@ func parseDevArgs(args []string) (dir string, port int, err error) {
 }
 
 func printUsage() {
-	fmt.Printf("Native Next Compiler (ncc v%s) — Next.js 16 App Router AOT compiler\n", strings.TrimPrefix(version, "v"))
+	fmt.Printf("Native Next Compiler (nat v%s) — Next.js 16 App Router AOT compiler\n", strings.TrimPrefix(version, "v"))
+	fmt.Println("A Bliss Product · https://native-next.vercel.app")
 	fmt.Println()
 	fmt.Println("Usage:")
-	fmt.Println("  ncc compile [dir] [flags]   Compile project to Vercel Build Output API v3")
-	fmt.Println("  ncc start   [dir] [flags]   Serve compiled output with persistent server runtime")
-	fmt.Println("  ncc dev     [dir] [flags]   Start local dev server with auto-rebuild + live reload")
-	fmt.Println("  ncc version                 Print compiler version and commit")
+	fmt.Println("  nat compile [dir] [flags]   Compile project to Vercel Build Output API v3")
+	fmt.Println("  nat start   [dir] [flags]   Serve compiled output with persistent server runtime")
+	fmt.Println("  nat dev     [dir] [flags]   Start local dev server with auto-rebuild + live reload")
+	fmt.Println("  nat version                 Print compiler version and commit")
 	fmt.Println()
 	fmt.Println("Compile Flags:")
 	fmt.Println("  -o, --out <dir>             Output directory (default: <dir>/.vercel/output)")
@@ -287,7 +289,7 @@ func printUsage() {
 	fmt.Println("      --rt <node|bun|deno>    Server function runtime (default: node)")
 	fmt.Println()
 	fmt.Println("Examples:")
-	fmt.Println("  ncc compile ./my-app")
-	fmt.Println("  ncc start   ./my-app --port 3000 --rt bun")
-	fmt.Println("  ncc dev     ./my-app -p 3000")
+	fmt.Println("  nat compile ./my-app")
+	fmt.Println("  nat start   ./my-app --port 3000 --rt bun")
+	fmt.Println("  nat dev     ./my-app -p 3000")
 }

@@ -5,31 +5,31 @@ const DOWNLOAD_URL = `${REPO_URL}/releases/latest`;
 
 export function Footer() {
   return (
-    <footer className="border-t border-[#1c1c1c]">
-      <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-4 px-6 py-8 text-xs text-[#666]">
-        <div className="flex items-center gap-2">
+    <footer className="border-t border-[#e4e4e7]/80">
+      <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4 px-6 py-8 text-[13px] text-[#71717a]">
+        <div className="flex items-center gap-2.5">
           <img
             src="/icon.png"
             alt="Native Next logo"
-            width={16}
-            height={16}
-            className="h-4 w-4 rounded-[4px] object-contain"
+            width={18}
+            height={18}
+            className="h-[18px] w-[18px] rounded-[5px] object-contain"
           />
-          <span className="font-mono">ncc · React 19 / Next.js 16</span>
-          <span className="text-[#444]">·</span>
-          <span className="text-[#888]">by Bliss</span>
+          <span className="font-medium text-[#09090b]">© 2026 Native Next</span>
+          <span className="text-[#d4d4d8]">·</span>
+          <span className="font-mono text-xs text-[#a1a1aa]">by Bliss · React 19 / Next.js 16</span>
         </div>
-        <div className="flex items-center gap-5">
-          <Link href="/docs" className="hover:text-[#ededed]">
+        <div className="flex items-center gap-5 text-xs font-medium">
+          <Link href="/docs" className="transition-colors hover:text-[#09090b]">
             Docs
           </Link>
-          <Link href="/benchmarks" className="hover:text-[#ededed]">
+          <Link href="/benchmarks" className="transition-colors hover:text-[#09090b]">
             Benchmarks
           </Link>
-          <Link href="/support" className="hover:text-[#ededed]">
+          <Link href="/support" className="transition-colors hover:text-[#09090b]">
             Support
           </Link>
-          <a href={DOWNLOAD_URL} target="_blank" rel="noreferrer" className="hover:text-[#ededed]">
+          <a href={DOWNLOAD_URL} target="_blank" rel="noreferrer" className="transition-colors hover:text-[#09090b]">
             Releases
           </a>
           <a
@@ -37,7 +37,7 @@ export function Footer() {
             target="_blank"
             rel="noreferrer"
             aria-label="GitHub repository"
-            className="inline-flex items-center gap-1.5 hover:text-[#ededed]"
+            className="inline-flex items-center gap-1.5 transition-colors hover:text-[#09090b]"
           >
             <svg viewBox="0 0 24 24" fill="currentColor" className="h-3.5 w-3.5" aria-hidden="true">
               <path

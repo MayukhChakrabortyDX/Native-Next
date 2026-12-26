@@ -16,29 +16,36 @@ export function Navbar() {
   const pathname = usePathname();
 
   return (
-    <header className="sticky top-0 z-50 border-b border-[#1c1c1c] bg-black/90 backdrop-blur-sm">
-      <div className="mx-auto flex h-14 max-w-4xl items-center justify-between px-6">
-        <Link href="/" className="flex items-center gap-2.5 text-sm font-medium tracking-tight text-white">
+    <header className="sticky top-0 z-50 border-b border-[#e4e4e7]/70 bg-[#fafafa]/75 backdrop-blur-md">
+      <div className="mx-auto flex h-16 max-w-5xl items-center justify-between px-6">
+        <Link
+          href="/"
+          className="flex items-center gap-2.5 text-[15px] font-semibold tracking-[-0.025em] text-[#09090b]"
+        >
           <img
             src="/icon.png"
             alt="Native Next logo"
-            width={22}
-            height={22}
-            className="h-[22px] w-[22px] rounded-[5px] object-contain"
+            width={26}
+            height={26}
+            className="h-[26px] w-[26px] rounded-[7px] object-contain"
           />
           <span>Native Next</span>
-          <span className="font-mono text-xs font-normal text-[#666]">ncc</span>
+          <span className="rounded-full border border-[#e4e4e7] bg-white/80 px-2 py-0.5 font-mono text-[11px] font-medium text-[#71717a]">
+            nat
+          </span>
         </Link>
 
-        <nav className="flex items-center gap-5" aria-label="Primary">
+        <nav className="flex items-center gap-6" aria-label="Primary">
           {NAV_LINKS.map((item) => {
             const active = pathname.startsWith(item.href);
             return (
               <Link
                 key={item.href}
                 href={item.href}
-                className={`text-sm transition-colors ${
-                  active ? "text-[#6b8eff]" : "text-[#888] hover:text-white"
+                className={`text-[13.5px] transition-colors ${
+                  active
+                    ? "font-semibold text-[#09090b]"
+                    : "font-medium text-[#71717a] hover:text-[#09090b]"
                 }`}
               >
                 {item.label}
@@ -46,7 +53,7 @@ export function Navbar() {
             );
           })}
 
-          <div className="h-4 w-px bg-[#222]" aria-hidden="true" />
+          <div className="h-4 w-px bg-[#e4e4e7]" aria-hidden="true" />
 
           <a
             href={REPO_URL}
@@ -54,9 +61,9 @@ export function Navbar() {
             rel="noreferrer"
             aria-label="GitHub repository"
             title="View on GitHub"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[#888] transition-colors hover:bg-[#141414] hover:text-white"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[#71717a] transition-colors hover:bg-[#09090b]/5 hover:text-[#09090b]"
           >
-            <svg viewBox="0 0 24 24" fill="currentColor" className="h-[18px] w-[18px]" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="currentColor" className="h-4 w-4" aria-hidden="true">
               <path
                 fillRule="evenodd"
                 clipRule="evenodd"
@@ -69,7 +76,7 @@ export function Navbar() {
             href={DOWNLOAD_URL}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[#2a2a2a] bg-[#111] px-3 text-xs font-medium text-white transition-colors hover:border-[#444] hover:bg-[#1a1a1a]"
+            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[#09090b] px-4 text-xs font-medium text-[#fafafa] transition-colors hover:bg-[#27272a]"
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5" aria-hidden="true">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />

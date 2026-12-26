@@ -130,7 +130,7 @@ func prerenderStaticRoutes(
 		sb.WriteString("  fs.mkdirSync(path.dirname(_out), { recursive: true });\n")
 		sb.WriteString("  fs.writeFileSync(_out, _res.html, \"utf8\");\n")
 		sb.WriteString(fmt.Sprintf("  _ok.push(%q);\n", sr.URLPath))
-		sb.WriteString("} catch (err) { console.error('[ncc ssg route err]', err); }\n")
+		sb.WriteString("} catch (err) { console.error('[nat ssg route err]', err); }\n")
 	}
 	sb.WriteString("process.stdout.write(JSON.stringify(_ok));\n")
 
@@ -181,7 +181,7 @@ func prerenderStaticRoutes(
 		},
 	})
 	if len(res.Errors) > 0 {
-		fmt.Fprintf(os.Stderr, "[ncc ssg] bundle error: %s\n", res.Errors[0].Text)
+		fmt.Fprintf(os.Stderr, "[nat ssg] bundle error: %s\n", res.Errors[0].Text)
 		return rendered
 	}
 
@@ -192,9 +192,9 @@ func prerenderStaticRoutes(
 	outBytes, err := cmd.Output()
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
-			fmt.Fprintf(os.Stderr, "[ncc ssg] node error: %s\n", string(ee.Stderr))
+			fmt.Fprintf(os.Stderr, "[nat ssg] node error: %s\n", string(ee.Stderr))
 		} else {
-			fmt.Fprintf(os.Stderr, "[ncc ssg] exec error: %v\n", err)
+			fmt.Fprintf(os.Stderr, "[nat ssg] exec error: %v\n", err)
 		}
 		return rendered
 	}

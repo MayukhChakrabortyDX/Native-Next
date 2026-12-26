@@ -634,7 +634,7 @@ const server = http.createServer(async (nodeReq, nodeRes) => {
       nodeRes.setHeader("content-type", "text/plain");
       nodeRes.end("Method Not Allowed");
     } catch (err) {
-      console.error("[ncc worker]", err);
+      console.error("[nat worker]", err);
       if (!nodeRes.headersSent) {
         nodeRes.statusCode = 500;
         nodeRes.setHeader("content-type", "text/plain");
@@ -763,7 +763,7 @@ func (fr *fnRunner) runMiddleware(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	if err := fr.ensureWorker(); err != nil {
-		fmt.Fprintf(os.Stderr, "ncc start middleware error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "nat start middleware error: %v\n", err)
 		return false
 	}
 
@@ -790,7 +790,7 @@ func (fr *fnRunner) runMiddleware(w http.ResponseWriter, r *http.Request) bool {
 
 	resp, err := fr.httpClient.Do(req)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "ncc start middleware error: %v\n", err)
+		fmt.Fprintf(os.Stderr, "nat start middleware error: %v\n", err)
 		return false
 	}
 	defer resp.Body.Close()

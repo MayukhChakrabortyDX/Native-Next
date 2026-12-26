@@ -1,4 +1,6 @@
 # Compiled binaries & Go build artifacts
+/nat
+/nat.exe
 /ncc
 /ncc.exe
 *.exe

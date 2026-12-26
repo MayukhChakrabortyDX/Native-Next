@@ -118,7 +118,7 @@ func EmitWithProgress(g *understand.ProjectGraph, tr *transform.Result, app *con
 	// Whole-program compilation-unit chunk linker (LTO): coalesce micro-chunks using
 	// esbuild's Metafile graph while preserving 100% singleton & dynamic-split semantics.
 	var modulePreloads []string
-	if os.Getenv("NCC_NO_LINK") != "1" {
+	if os.Getenv("NAT_NO_LINK") != "1" && os.Getenv("NCC_NO_LINK") != "1" {
 		report("link compilation units", false)
 		linkStats, linkErr := link.LinkChunks(app.NNDir, buildRes.Metafile, link.Options{})
 		report("link compilation units", true)
@@ -127,8 +127,8 @@ func EmitWithProgress(g *understand.ProjectGraph, tr *transform.Result, app *con
 		}
 		if linkStats != nil {
 			modulePreloads = linkStats.EntryPreloads
-			if os.Getenv("NCC_VERBOSE") == "1" {
-				fmt.Printf("[ncc link] chunks: %d -> %d (sole=%d, exact=%d, cost=%d, dyn=%d) | js: %.1f KB -> %.1f KB\n",
+			if os.Getenv("NAT_VERBOSE") == "1" || os.Getenv("NCC_VERBOSE") == "1" {
+				fmt.Printf("[nat link] chunks: %d -> %d (sole=%d, exact=%d, cost=%d, dyn=%d) | js: %.1f KB -> %.1f KB\n",
 					linkStats.BeforeChunks, linkStats.AfterChunks,
 					linkStats.MergedSole, linkStats.MergedExact, linkStats.MergedCost, linkStats.MergedDyn,
 					float64(linkStats.BeforeBytes)/1024, float64(linkStats.AfterBytes)/1024)

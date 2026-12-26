@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * Native Next (ncc) — Standardised Client-Side Performance Benchmark (CDP)
+ * Native Next (nat) — Standardised Client-Side Performance Benchmark (CDP)
  *
  * Uses local Chrome/Edge headless via Chrome DevTools Protocol (zero npm deps;
  * uses Node 22 native WebSocket & fetch) to measure real browser runtime metrics
- * comparing `next start` vs. `ncc start`:
+ * comparing `next start` vs. `nat start`:
  *   - TTFB, FCP, LCP, DOMContentLoaded, Load
  *   - V8 Script Execution Time (CDP Performance.getMetrics ScriptDuration)
  *   - Layout + Style Recalc Duration
@@ -23,7 +23,7 @@ import { join, resolve } from "node:path";
 import os from "node:os";
 
 const ROOT = resolve(import.meta.dirname, "..");
-const NCC_BIN = join(ROOT, process.platform === "win32" ? "ncc.exe" : "ncc");
+const NAT_BIN = join(ROOT, process.platform === "win32" ? "nat.exe" : "nat");
 const NPX_CMD = process.platform === "win32" ? "npx.cmd" : "npx";
 
 const args = process.argv.slice(2);
@@ -358,7 +358,7 @@ async function benchmarkUrl(debugPort, label, url) {
 
 async function main() {
   const chromePath = findChrome();
-  const userDataDir = mkdtempSync(join(os.tmpdir(), "ncc-perf-chrome-"));
+  const userDataDir = mkdtempSync(join(os.tmpdir(), "nat-perf-chrome-"));
   const debugPort = 9229;
 
   console.log(`Launching headless Chrome: ${chromePath}`);
@@ -401,7 +401,7 @@ async function main() {
       const nextPort = 4101;
       const nccPort = 4102;
       const nextSrv = hasNext ? startServer(NPX_CMD, ["next", "start", "-p", String(nextPort)], dir) : null;
-      const nccSrv = hasNcc ? startServer(NCC_BIN, ["start", join(dir, "fast_build"), "--port", String(nccPort)], ROOT) : null;
+      const nccSrv = hasNcc ? startServer(NAT_BIN, ["start", join(dir, "fast_build"), "--port", String(nccPort)], ROOT) : null;
 
       try {
         if (nextSrv) {
@@ -422,15 +422,15 @@ async function main() {
             console.log(`  Next.js  | SKIP (no .next/BUILD_ID)`);
           }
           if (nccSrv) {
-            try { nccRes = await benchmarkUrl(debugPort, "ncc", `http://127.0.0.1:${nccPort}${t.path}`); }
-            catch (e) { console.log(`  ncc      | ERROR: ${e.message}`); }
+            try { nccRes = await benchmarkUrl(debugPort, "nat", `http://127.0.0.1:${nccPort}${t.path}`); }
+            catch (e) { console.log(`  nat      | ERROR: ${e.message}`); }
           }
           results.push({
             name: t.name,
             label: t.label,
             path: t.path,
             next: nextRes ? nextRes.median : null,
-            ncc: nccRes ? nccRes.median : null,
+            nat: nccRes ? nccRes.median : null,
           });
         }
       } finally {
@@ -462,9 +462,9 @@ async function main() {
   writeFileSync(join(ROOT, "perf-benchmarks.json"), JSON.stringify(report, null, 2) + "\n");
 
   const lines = [
-    "# Native Next (`ncc`) — Client-Side Runtime Performance Benchmarks",
+    "# Native Next (`nat`) — Client-Side Runtime Performance Benchmarks",
     "",
-    `Real headless Chrome (CDP) measurements comparing \`next start\` vs. \`ncc start\` (**median of ${RUNS} cold-cache navigations** + 1 discarded warmup per route, \`1280×800\`).`,
+    `Real headless Chrome (CDP) measurements comparing \`next start\` vs. \`nat start\` (**median of ${RUNS} cold-cache navigations** + 1 discarded warmup per route, \`1280×800\`).`,
     "",
     "## Environment & Reproduction",
     "",
@@ -478,7 +478,7 @@ async function main() {
     "",
     "## Results (Median of " + RUNS + " Runs)",
     "",
-    "| Route | Metric | Next.js (`next start`) | Native Next (`ncc start`) | Delta |",
+    "| Route | Metric | Next.js (`next start`) | Native Next (`nat start`) | Delta |",
     "|---|---|---:|---:|---:|",
   ];
 
@@ -491,7 +491,7 @@ async function main() {
   const fmtVal = (v, unit) => (v == null ? "—" : `${v.toFixed(1)} ${unit}`);
   for (const r of results) {
     const n = r.next;
-    const c = r.ncc;
+    const c = r.nat;
     lines.push(`| **${r.label}** | **Route JS Decoded** | ${n ? `${n.jsDecodedKB.toFixed(1)} KB (${n.jsRequests} reqs)` : "—"} | ${c ? `**${c.jsDecodedKB.toFixed(1)} KB** (${c.jsRequests} reqs)` : "—"} | **${n && c ? pct(n.jsDecodedKB, c.jsDecodedKB) : "—"}** |`);
     lines.push(`| | **V8 Script Exec Time** | ${n ? fmtVal(n.scriptMs, "ms") : "—"} | ${c ? `**${fmtVal(c.scriptMs, "ms")}**` : "—"} | **${n && c ? pct(n.scriptMs, c.scriptMs) : "—"}** |`);
     lines.push(`| | **JS Heap Used** | ${n ? `${n.heapMB.toFixed(2)} MB` : "—"} | ${c ? `**${c.heapMB.toFixed(2)} MB**` : "—"} | **${n && c ? pct(n.heapMB, c.heapMB) : "—"}** |`);

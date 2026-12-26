@@ -13,15 +13,16 @@ export interface SupportRow {
 
 const ROWS: SupportRow[] = [
   { category: "React 19", feature: "useState / useReducer / useSyncExternalStore", status: "supported", notes: "Zero-VDOM Bitmask AOT with Object.is revert bailouts & destructured per-field tracking." },
-  { category: "React 19", feature: "useEffect / useLayoutEffect / useInsertionEffect", status: "supported", notes: "Bitmask-coalesced passive, sync pre-paint ($flSync), and pre-DOM-mutation phases." },
+  { category: "React 19", feature: "useEffect / useLayoutEffect / useInsertionEffect", status: "supported", notes: "Bitmask-coalesced passive, global Phase 2.5 layout ($ql), and pre-DOM-mutation phases." },
   { category: "React 19", feature: "useMemo / useCallback / useEffectEvent", status: "supported", notes: "Phase 1.5 cached bitMemo, 0-bit static fast paths, live non-reactive event reads." },
   { category: "React 19", feature: "useContext / useRef / useImperativeHandle", status: "supported", notes: "Direct cell subscriptions ($cx), React 19 ref-as-prop & callback ref cleanups ($ref)." },
   { category: "React 19", feature: "useTransition / useDeferredValue / useOptimistic", status: "supported", notes: "Async ref-counted transitions ($trEnter/$trExit), 2-arg initialValue, auto-revert." },
   { category: "React 19", feature: "useActionState / useFormStatus / useId / useDebugValue", status: "supported", notes: "FIFO form action queues, shared $formCtx, monotonic $id(), 0-byte stripped debug." },
-  { category: "React 19", feature: "Arrow & const components + static .map()", status: "supported", notes: "Lowered to hoisted lazy <template> with keyed in-place reconciliation." },
-  { category: "React 19", feature: "Suspense + use(Context | Promise)", status: "compat", notes: "Streamed RSC promises, conditional use(Context), and async ErrorBoundary propagation." },
+  { category: "React 19", feature: "Custom Hooks, Early Returns & use(Context)", status: "supported", notes: "4-pass hygienic custom hook inlining, emitRootConditional, AST-proven use(Context)." },
+  { category: "React 19", feature: "Head Hoisting, Preloading & Custom Elements", status: "supported", notes: "Ref-counted <head> hoisting, 6 preload APIs, direct custom element properties/events." },
+  { category: "React 19", feature: "<Activity>, <ViewTransition>, <Profiler>, cache()", status: "compat", notes: "React 19.1/19.2 state/DOM preservation, AsyncLocalStorage cache(), ViewTransition." },
+  { category: "React 19", feature: "Suspense + use(Promise) + ErrorBoundary", status: "compat", notes: "Streamed RSC promises, async ErrorBoundary bubbling, complete Class lifecycles." },
   { category: "React 19", feature: "Radix UI, @atomity/ui, motion, createPortal", status: "compat", notes: "__nnCompatCall bridge + 4-phase in-place morphing & reusable portals." },
-  { category: "React 19", feature: "Class Component & ErrorBoundary", status: "compat", notes: "Lifecycle methods, static contextType, setState, getDerivedStateFromError." },
   { category: "React 19", feature: "React ≤18 deprecated APIs", status: "unsupported", notes: "Excluded by strict version lock." },
   { category: "React 19", feature: "Private Fiber internals", status: "unsupported", notes: "No Fiber reconciler." },
 
@@ -36,7 +37,7 @@ const ROWS: SupportRow[] = [
   { category: "Next.js 16", feature: "generateMetadata / StaticParams", status: "supported", notes: "Dynamic head tags & static param prerender." },
   { category: "Next.js 16", feature: "next/font/local & static images", status: "supported", notes: "esbuild file loader, hashing, preloads." },
   { category: "Next.js 16", feature: "Pages Router (pages/)", status: "unsupported", notes: "App Router only." },
-  { category: "Next.js 16", feature: "--rt flag on ncc start", status: "supported", notes: "Select server runtime: node (default), bun, or deno." },
+  { category: "Next.js 16", feature: "--rt flag on nat start", status: "supported", notes: "Select server runtime: node (default), bun, or deno." },
 
   { category: "Build", feature: "Vercel Build Output API v3", status: "supported", notes: "static/, functions/, config.json." },
   { category: "Build", feature: "Whole-program chunk linker (LTO)", status: "supported", notes: "Route-reachability micro-chunk coalescing + modulepreload hints." },
@@ -45,9 +46,9 @@ const ROWS: SupportRow[] = [
 ];
 
 const STATUS_LABEL: Record<Status, { text: string; cls: string }> = {
-  supported: { text: "Native", cls: "text-[#50e3c2]" },
-  compat: { text: "Compat", cls: "text-[#f5a623]" },
-  unsupported: { text: "No", cls: "text-[#ff6166]" },
+  supported: { text: "Native", cls: "bg-[#10b981]/10 text-[#047857]" },
+  compat: { text: "Compat", cls: "bg-[#f59e0b]/12 text-[#b45309]" },
+  unsupported: { text: "No", cls: "bg-[#f43f5e]/10 text-[#e11d48]" },
 };
 
 export function SupportMatrix() {
@@ -56,17 +57,17 @@ export function SupportMatrix() {
   const filtered = category === "All" ? ROWS : ROWS.filter((r) => r.category === category);
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-5 border-b border-[#1c1c1c] pb-2 text-xs">
+    <div className="space-y-5">
+      <div className="inline-flex flex-wrap items-center gap-1.5 rounded-full border border-[#e4e4e7] bg-white p-1 text-xs shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
         {(["All", "React 19", "Next.js 16", "Build"] as const).map((cat) => (
           <button
             key={cat}
             type="button"
             onClick={() => setCategory(cat)}
-            className={`pb-2 -mb-[9px] border-b transition-colors ${
+            className={`rounded-full px-3.5 py-1.5 font-medium transition-colors ${
               category === cat
-                ? "border-[#3b62e8] text-white font-medium"
-                : "border-transparent text-[#666] hover:text-[#ccc]"
+                ? "bg-[#09090b] text-[#fafafa]"
+                : "text-[#71717a] hover:text-[#09090b]"
             }`}
           >
             {cat}
@@ -74,25 +75,29 @@ export function SupportMatrix() {
         ))}
       </div>
 
-      <div className="overflow-x-auto">
-        <table className="w-full text-left text-xs">
+      <div className="overflow-x-auto rounded-2xl border border-[#e4e4e7] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
+        <table className="w-full text-left text-[13px]">
           <thead>
-            <tr className="border-b border-[#1c1c1c] text-[#666]">
-              <th className="py-2.5 pr-4 font-normal">Feature</th>
-              <th className="py-2.5 pr-4 font-normal">Area</th>
-              <th className="py-2.5 pr-4 font-normal">Support</th>
-              <th className="py-2.5 font-normal">Notes</th>
+            <tr className="border-b border-[#e4e4e7] bg-[#f4f4f5] font-mono text-[11px] uppercase tracking-[0.09em] text-[#09090b]">
+              <th className="px-4 py-3 font-semibold">Feature</th>
+              <th className="px-4 py-3 font-semibold">Area</th>
+              <th className="px-4 py-3 font-semibold">Support</th>
+              <th className="px-4 py-3 font-semibold">Notes</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-[#141414]">
+          <tbody className="divide-y divide-[#f0f0f1]">
             {filtered.map((row) => {
               const s = STATUS_LABEL[row.status];
               return (
-                <tr key={`${row.category}-${row.feature}`}>
-                  <td className="py-2.5 pr-4 font-medium text-[#ededed]">{row.feature}</td>
-                  <td className="py-2.5 pr-4 font-mono text-[#666]">{row.category}</td>
-                  <td className={`py-2.5 pr-4 font-mono ${s.cls}`}>{s.text}</td>
-                  <td className="py-2.5 text-[#888]">{row.notes}</td>
+                <tr key={`${row.category}-${row.feature}`} className="transition-colors hover:bg-[#09090b]/[0.015]">
+                  <td className="px-4 py-3 font-medium text-[#09090b]">{row.feature}</td>
+                  <td className="px-4 py-3 font-mono text-xs text-[#71717a]">{row.category}</td>
+                  <td className="px-4 py-3">
+                    <span className={`inline-flex rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${s.cls}`}>
+                      {s.text}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 text-xs text-[#52525b]">{row.notes}</td>
                 </tr>
               );
             })}

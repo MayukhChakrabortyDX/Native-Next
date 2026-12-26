@@ -9,11 +9,11 @@ import (
 
 // Codes uniquely identify internal product errors across the 4 compiler layers.
 const (
-	CodeUnderstand  = "NCC-INT-1001" // Understanding layer (parsing / graph analysis)
-	CodeTransform   = "NCC-INT-2001" // Transformer layer (AST -> native IR/code)
-	CodeConstruct   = "NCC-INT-3001" // Construction layer (staging / layout / HTML)
-	CodeBundle      = "NCC-INT-4001" // Bundling layer (esbuild / Vercel v3 config)
-	CodePanic       = "NCC-INT-9001" // Unexpected internal panic
+	CodeUnderstand  = "NAT-INT-1001" // Understanding layer (parsing / graph analysis)
+	CodeTransform   = "NAT-INT-2001" // Transformer layer (AST -> native IR/code)
+	CodeConstruct   = "NAT-INT-3001" // Construction layer (staging / layout / HTML)
+	CodeBundle      = "NAT-INT-4001" // Bundling layer (esbuild / Vercel v3 config)
+	CodePanic       = "NAT-INT-9001" // Unexpected internal panic
 )
 
 // InternalError represents a bug or unexpected failure inside ncc itself
@@ -34,7 +34,7 @@ func (e *InternalError) Error() string {
 	if e.Cause != nil {
 		fmt.Fprintf(&b, "  Details : %v\n", e.Cause)
 	}
-	b.WriteString("  This is a product issue in ncc (Native Next), not a problem with your app.\n")
+	b.WriteString("  This is a product issue in nat (Native Next), not a problem with your app.\n")
 	b.WriteString("  Please report it with the error code above so we can fix it.\n")
 	return b.String()
 }
@@ -59,10 +59,10 @@ func Wrap(code, layer, context string, err error) *InternalError {
 	}
 }
 
-// FromPanic converts an unexpected recovered panic value into NCC-INT-9001.
+// FromPanic converts an unexpected recovered panic value into NAT-INT-9001.
 func FromPanic(recovered any) *InternalError {
-	if os.Getenv("NCC_VERBOSE") == "1" {
-		fmt.Fprintf(os.Stderr, "\n[NCC-INT-9001 stack]\n%s\n", debug.Stack())
+	if os.Getenv("NAT_VERBOSE") == "1" || os.Getenv("NCC_VERBOSE") == "1" {
+		fmt.Fprintf(os.Stderr, "\n[NAT-INT-9001 stack]\n%s\n", debug.Stack())
 	}
 	return &InternalError{
 		Code:    CodePanic,

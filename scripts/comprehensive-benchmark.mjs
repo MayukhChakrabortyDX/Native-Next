@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Comprehensive Comparative Benchmark: Next.js 16 vs Native Next (ncc)
+ * Comprehensive Comparative Benchmark: Next.js 16 vs Native Next (nat)
  * Target: arhamkhnz/next-shadcn-admin-dashboard (39 routes, 358 TS/TSX files)
  *
  * Measures:
@@ -21,7 +21,7 @@ import { gzipSync } from "node:zlib";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const APP_DIR = path.join(ROOT, "tests", "next-shadcn-admin-dashboard");
-const NCC_BIN = path.join(ROOT, process.platform === "win32" ? "ncc.exe" : "ncc");
+const NAT_BIN = path.join(ROOT, process.platform === "win32" ? "nat.exe" : "nat");
 const SKIP_BUILD = process.argv.includes("--skip-build");
 const RUNS_PER_ROUTE = 3;
 const OUT_JSON = path.join(ROOT, "benchmarks-arhamkhnz.json");
@@ -546,39 +546,39 @@ function generateMarkdown(data) {
     return `${p > 0 ? "+" : ""}${p.toFixed(1)}%`;
   };
 
-  let md = `# Comprehensive Benchmark: Native Next (\`ncc\`) vs Next.js 16\n\n`;
+  let md = `# Comprehensive Benchmark: Native Next (\`nat\`) vs Next.js 16\n\n`;
   md += `**Target Project:** [\`arhamkhnz/next-shadcn-admin-dashboard\`](https://github.com/arhamkhnz/next-shadcn-admin-dashboard) @ \`${env.repoCommit}\` (39 App Router routes, 358 TS/TSX files, Next.js \`${env.nextVersion}\`, React \`${env.reactVersion}\`, Recharts v3, Radix UI, TanStack Table, Zustand, Tailwind v4)\n\n`;
   md += `**Environment:** ${env.os} | ${env.cpu} (${env.cores} cores, ${env.ramGB} GB RAM) | Node \`${env.nodeVersion}\` | Go \`${env.goVersion}\` | Chrome \`${env.chromeVersion}\`\n\n`;
   md += `**Reproduce:** \`node scripts/comprehensive-benchmark.mjs\`\n\n---\n\n`;
 
   md += `## 1. Build Time & Output Footprint\n\n`;
-  md += `| Metric | Next.js (\`next build\`) | Native Next (\`ncc compile\`) | Comparison |\n`;
+  md += `| Metric | Next.js (\`next build\`) | Native Next (\`nat compile\`) | Comparison |\n`;
   md += `|---|---:|---:|---:|\n`;
-  md += `| **Cold Build Time** | ${build.next.coldSec} s | **${build.ncc.coldSec} s** | ${fmtSpeed(build.next.coldSec, build.ncc.coldSec)} faster |\n`;
-  md += `| **Warm Build Time** | ${build.next.warmSec} s | **${build.ncc.warmSec} s** | ${fmtSpeed(build.next.warmSec, build.ncc.warmSec)} faster |\n`;
-  md += `| **Total Client JS (Raw)** | ${assets.next.js.rawKB} KB (${assets.next.js.files} files) | **${assets.ncc.js.rawKB} KB** (${assets.ncc.js.files} files) | ${fmtDelta(assets.next.js.rawKB, assets.ncc.js.rawKB)} |\n`;
-  md += `| **Total Client JS (Gzip-9)** | ${assets.next.js.gzipKB} KB | **${assets.ncc.js.gzipKB} KB** | ${fmtDelta(assets.next.js.gzipKB, assets.ncc.js.gzipKB)} |\n`;
-  md += `| **Largest JS Chunk (Raw)** | ${assets.next.js.maxFileKB} KB | ${assets.ncc.js.maxFileKB} KB | ${fmtDelta(assets.next.js.maxFileKB, assets.ncc.js.maxFileKB)} |\n`;
-  md += `| **Total Client CSS (Raw / Gzip-9)** | ${assets.next.css.rawKB} KB / ${assets.next.css.gzipKB} KB | ${assets.ncc.css.rawKB} KB / ${assets.ncc.css.gzipKB} KB | ${fmtDelta(assets.next.css.gzipKB, assets.ncc.css.gzipKB)} |\n\n`;
+  md += `| **Cold Build Time** | ${build.next.coldSec} s | **${build.nat.coldSec} s** | ${fmtSpeed(build.next.coldSec, build.nat.coldSec)} faster |\n`;
+  md += `| **Warm Build Time** | ${build.next.warmSec} s | **${build.nat.warmSec} s** | ${fmtSpeed(build.next.warmSec, build.nat.warmSec)} faster |\n`;
+  md += `| **Total Client JS (Raw)** | ${assets.next.js.rawKB} KB (${assets.next.js.files} files) | **${assets.nat.js.rawKB} KB** (${assets.nat.js.files} files) | ${fmtDelta(assets.next.js.rawKB, assets.nat.js.rawKB)} |\n`;
+  md += `| **Total Client JS (Gzip-9)** | ${assets.next.js.gzipKB} KB | **${assets.nat.js.gzipKB} KB** | ${fmtDelta(assets.next.js.gzipKB, assets.nat.js.gzipKB)} |\n`;
+  md += `| **Largest JS Chunk (Raw)** | ${assets.next.js.maxFileKB} KB | ${assets.nat.js.maxFileKB} KB | ${fmtDelta(assets.next.js.maxFileKB, assets.nat.js.maxFileKB)} |\n`;
+  md += `| **Total Client CSS (Raw / Gzip-9)** | ${assets.next.css.rawKB} KB / ${assets.next.css.gzipKB} KB | ${assets.nat.css.rawKB} KB / ${assets.nat.css.gzipKB} KB | ${fmtDelta(assets.next.css.gzipKB, assets.nat.css.gzipKB)} |\n\n`;
 
-  md += `## 2. Server HTTP Latency & Throughput (\`next start\` vs \`ncc start\`)\n\n`;
+  md += `## 2. Server HTTP Latency & Throughput (\`next start\` vs \`nat start\`)\n\n`;
   md += `40 sequential requests (p50/p95) + 50 concurrent requests (concurrency = 10).\n\n`;
-  md += `| Route | Next.js p50 / p95 | NCC p50 / p95 | Next.js req/s | NCC req/s | Speedup |\n`;
+  md += `| Route | Next.js p50 / p95 | nat p50 / p95 | Next.js req/s | nat req/s | Speedup |\n`;
   md += `|---|---:|---:|---:|---:|---:|\n`;
   for (const r of HTTP_ROUTES) {
     const nx = http.next[r];
-    const nc = http.ncc[r];
+    const nc = http.nat[r];
     md += `| \`${r}\` | ${nx.p50Ms}ms / ${nx.p95Ms}ms | **${nc.p50Ms}ms / ${nc.p95Ms}ms** | ${nx.rps} | **${nc.rps}** | ${fmtSpeed(nc.rps, nx.rps)} |\n`;
   }
   md += `\n`;
 
   md += `## 3. Client-Side Runtime Performance (10 Routes, 3-Run Median, Cold Cache)\n\n`;
-  md += `| Route | Next Script | NCC Script | Speedup | Next Heap | NCC Heap | Next FCP | NCC FCP | Live DOM (Next / NCC) | Comments (Next / NCC) |\n`;
+  md += `| Route | Next Script | nat Script | Speedup | Next Heap | nat Heap | Next FCP | nat FCP | Live DOM (Next / nat) | Comments (Next / nat) |\n`;
   md += `|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n`;
   let sumNextScript = 0, sumNccScript = 0, sumNextHeap = 0, sumNccHeap = 0;
   for (const r of ROUTES) {
     const nx = client.next.routes[r];
-    const nc = client.ncc.routes[r];
+    const nc = client.nat.routes[r];
     sumNextScript += nx.scriptMs;
     sumNccScript += nc.scriptMs;
     sumNextHeap += nx.heapMB;
@@ -589,18 +589,18 @@ function generateMarkdown(data) {
 
   md += `## 4. Behavioral Parity & Interactive Latency\n\n`;
   md += `### Route Parity (10/10 Routes)\n\n`;
-  md += `| Route | Charts (Next vs NCC) | Tables (Next vs NCC) | Console Errs | Failed Reqs | Broken Imgs |\n`;
+  md += `| Route | Charts (Next vs nat) | Tables (Next vs nat) | Console Errs | Failed Reqs | Broken Imgs |\n`;
   md += `|---|:---:|:---:|:---:|:---:|:---:|\n`;
   for (const r of ROUTES) {
     const nx = client.next.routes[r];
-    const nc = client.ncc.routes[r];
+    const nc = client.nat.routes[r];
     md += `| \`${r}\` | ${nx.chartSurfaces}/${nx.chartPaths}p vs **${nc.chartSurfaces}/${nc.chartPaths}p** | ${nx.tableRows}r vs **${nc.tableRows}r** | ${nx.consoleErrs} vs **${nc.consoleErrs}** | ${nx.failedLocal} vs **${nc.failedLocal}** | ${nx.brokenImgs} vs **${nc.brokenImgs}** |\n`;
   }
   md += `\n### Interactive E2E Flows on \`/dashboard/default\`\n\n`;
-  md += `| Interaction | Next.js Reference | Native Next (\`ncc\`) |\n`;
+  md += `| Interaction | Next.js Reference | Native Next (\`nat\`) |\n`;
   md += `|---|---|---|\n`;
   const ni = client.next.interactions;
-  const ci = client.ncc.interactions;
+  const ci = client.nat.interactions;
   md += `| Theme Toggle (\`dark\` class, 5× median) | ${ni.themeToggle?.ok ? `PASS (${ni.themeToggle.medianMs}ms)` : "N/A"} | **${ci.themeToggle?.ok ? `PASS (${ci.themeToggle.medianMs}ms)` : "FAIL"}** |\n`;
   md += `| Sidebar Collapse/Expand (5× median) | ${ni.sidebarToggle?.ok ? `PASS (${ni.sidebarToggle.medianMs}ms)` : "FAIL"} | **${ci.sidebarToggle?.ok ? `PASS (${ci.sidebarToggle.medianMs}ms)` : "FAIL"}** |\n`;
   md += `| Search Command Dialog \`⌘J\` (3× median) | ${ni.searchDialog?.ok ? `PASS (${ni.searchDialog.medianMs}ms)` : "FAIL"} | **${ci.searchDialog?.ok ? `PASS (${ci.searchDialog.medianMs}ms)` : "FAIL"}** |\n`;
@@ -608,8 +608,8 @@ function generateMarkdown(data) {
   md += `| Client Soft Navigation \`→ /dashboard/crm\` | ${ni.softNavCRM?.ok ? `PASS (${ni.softNavCRM.ms}ms)` : "FAIL"} | **${ci.softNavCRM?.ok ? `PASS (${ci.softNavCRM.ms}ms)` : "FAIL"}** |\n\n`;
 
   md += `## 5. Honest Tradeoffs & Areas Where Next.js Still Leads\n\n`;
-  md += `- **Per-Route JS Request Fan-Out:** NCC emits finer-grained esbuild shared chunks (e.g. \`${client.ncc.routes["/dashboard/default"].jsReqs}\` JS requests vs Next.js \`${client.next.routes["/dashboard/default"].jsReqs}\` on \`/dashboard/default\`). Over HTTP/1.1 localhost this increases network queuing slightly; HTTP/2 multiplexing or chunk coalescing will close this gap.\n`;
-  md += `- **CDP Detached Nodes:** On compat-heavy routes (Recharts/Radix), \`_morphNode\` diffs via temporary DOM subtrees, leaving more transient detached nodes awaiting GC (\`${client.ncc.routes["/dashboard/default"].cdpNodes}\` vs Next.js \`${client.next.routes["/dashboard/default"].cdpNodes}\` on \`/dashboard/default\`), even though live DOM node count (\`${client.ncc.routes["/dashboard/default"].liveNodes}\` vs \`${client.next.routes["/dashboard/default"].liveNodes}\`) and JS heap (\`${client.ncc.routes["/dashboard/default"].heapMB}MB\` vs \`${client.next.routes["/dashboard/default"].heapMB}MB\`) are already lower.\n`;
+  md += `- **Per-Route JS Request Fan-Out:** nat emits finer-grained esbuild shared chunks (e.g. \`${client.nat.routes["/dashboard/default"].jsReqs}\` JS requests vs Next.js \`${client.next.routes["/dashboard/default"].jsReqs}\` on \`/dashboard/default\`). Over HTTP/1.1 localhost this increases network queuing slightly; HTTP/2 multiplexing or chunk coalescing will close this gap.\n`;
+  md += `- **CDP Detached Nodes:** On compat-heavy routes (Recharts/Radix), \`_morphNode\` diffs via temporary DOM subtrees, leaving more transient detached nodes awaiting GC (\`${client.nat.routes["/dashboard/default"].cdpNodes}\` vs Next.js \`${client.next.routes["/dashboard/default"].cdpNodes}\` on \`/dashboard/default\`), even though live DOM node count (\`${client.nat.routes["/dashboard/default"].liveNodes}\` vs \`${client.next.routes["/dashboard/default"].liveNodes}\`) and JS heap (\`${client.nat.routes["/dashboard/default"].heapMB}MB\` vs \`${client.next.routes["/dashboard/default"].heapMB}MB\`) are already lower.\n`;
   return md;
 }
 
@@ -630,7 +630,7 @@ const env = {
   reactVersion: pkg.dependencies?.react || "unknown",
 };
 
-const build = { next: { coldSec: 0, warmSec: 0 }, ncc: { coldSec: 0, warmSec: 0 } };
+const build = { next: { coldSec: 0, warmSec: 0 }, nat: { coldSec: 0, warmSec: 0 } };
 if (!SKIP_BUILD) {
   console.log("========== 1. BUILD BENCHMARK ==========");
   rmSync(path.join(APP_DIR, ".next"), { recursive: true, force: true });
@@ -640,10 +640,10 @@ if (!SKIP_BUILD) {
   console.log(`next build (warm): ${build.next.warmSec}s`);
 
   rmSync(path.join(APP_DIR, ".vercel", "output"), { recursive: true, force: true });
-  build.ncc.coldSec = runTimedCmd(`"${NCC_BIN}" compile "${APP_DIR}"`, ROOT);
-  console.log(`ncc compile (cold): ${build.ncc.coldSec}s`);
-  build.ncc.warmSec = runTimedCmd(`"${NCC_BIN}" compile "${APP_DIR}"`, ROOT);
-  console.log(`ncc compile (warm): ${build.ncc.warmSec}s`);
+  build.nat.coldSec = runTimedCmd(`"${NAT_BIN}" compile "${APP_DIR}"`, ROOT);
+  console.log(`nat compile (cold): ${build.nat.coldSec}s`);
+  build.nat.warmSec = runTimedCmd(`"${NAT_BIN}" compile "${APP_DIR}"`, ROOT);
+  console.log(`nat compile (warm): ${build.nat.warmSec}s`);
 }
 
 console.log("\n========== 2. OUTPUT FOOTPRINT ==========");
@@ -652,15 +652,15 @@ const assets = {
     js: measureDirAssets(path.join(APP_DIR, ".next", "static"), ".js"),
     css: measureDirAssets(path.join(APP_DIR, ".next", "static"), ".css"),
   },
-  ncc: {
+  nat: {
     js: measureDirAssets(path.join(APP_DIR, ".vercel", "output", "static", "_nn"), ".js"),
     css: measureDirAssets(path.join(APP_DIR, ".vercel", "output", "static", "_nn"), ".css"),
   },
 };
 console.log("Next.js assets:", JSON.stringify(assets.next));
-console.log("NCC assets:    ", JSON.stringify(assets.ncc));
+console.log("nat assets:    ", JSON.stringify(assets.nat));
 
-const udir = mkdtempSync(path.join(os.tmpdir(), "ncc-comp-"));
+const udir = mkdtempSync(path.join(os.tmpdir(), "nat-comp-"));
 const debugPort = 9245;
 const chrome = spawn(chromeBin, [
   "--headless=new",
@@ -674,7 +674,7 @@ const nextSrv = spawn("npx.cmd", ["next", "start", "-p", "4301"], {
   cwd: APP_DIR, shell: true, stdio: "ignore",
   env: { ...process.env, NEXT_TELEMETRY_DISABLED: "1" },
 });
-const nccSrv = spawn(NCC_BIN, ["start", path.join(APP_DIR, ".vercel", "output"), "--port", "4302"], {
+const nccSrv = spawn(NAT_BIN, ["start", path.join(APP_DIR, ".vercel", "output"), "--port", "4302"], {
   stdio: "ignore",
 });
 
@@ -688,14 +688,14 @@ try {
   console.log("\n========== 3. HTTP SERVER BENCHMARK ==========");
   const http = {
     next: await benchHttpServer("http://127.0.0.1:4301"),
-    ncc: await benchHttpServer("http://127.0.0.1:4302"),
+    nat: await benchHttpServer("http://127.0.0.1:4302"),
   };
   console.log("HTTP Next.js:", JSON.stringify(http.next));
-  console.log("HTTP NCC:    ", JSON.stringify(http.ncc));
+  console.log("HTTP nat:    ", JSON.stringify(http.nat));
 
   const client = {
     next: await benchClientSuite(debugPort, "NEXT.JS 16", "http://127.0.0.1:4301"),
-    ncc: await benchClientSuite(debugPort, "NATIVE NEXT (NCC)", "http://127.0.0.1:4302"),
+    nat: await benchClientSuite(debugPort, "NATIVE NEXT (nat)", "http://127.0.0.1:4302"),
   };
 
   const report = { env, build, assets, http, client };

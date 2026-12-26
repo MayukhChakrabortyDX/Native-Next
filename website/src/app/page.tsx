@@ -7,7 +7,7 @@ const DOWNLOAD_URL = `${REPO_URL}/releases/latest`;
 
 const PIPELINE = [
   ["01", "Understand", "internal/understand", "tsgo AST, App Router scan, RSC boundary graph"],
-  ["02", "Transform", "internal/transform", "Hoisted <template>, loop unrolling, $T lowering"],
+  ["02", "Transform", "internal/transform", "Hoisted <template>, custom hook inlining, Bitmask AOT"],
   ["03", "Construct", "internal/construct", "Strict tsgo type check, _islands.js, route wrappers"],
   ["04", "Bundle", "internal/bundle", "esbuild chunks, assets, _rsc/*, _api/*, config.json"],
   ["05", "Link", "internal/link", "Whole-program chunk LTO, modulepreload hints"],
@@ -23,44 +23,54 @@ const PARSERS = [
 
 export default function HomePage() {
   return (
-    <div className="mx-auto max-w-4xl px-6">
+    <div className="mx-auto max-w-5xl px-6">
       {/* Hero */}
-      <section className="py-20 sm:py-24">
-        <h1 className="max-w-2xl text-3xl font-semibold tracking-tight text-white sm:text-4xl sm:leading-[1.15]">
+      <section className="py-20 sm:py-28">
+        <div className="mb-5">
+          <span className="bliss-eyebrow bliss-eyebrow--violet">
+            React 19 · Next.js 16 · Zero VDOM
+          </span>
+        </div>
+        <h1 className="max-w-3xl text-4xl font-semibold tracking-[-0.04em] text-[#09090b] sm:text-5xl sm:leading-[1.06]">
           Compile Next.js to pure HTML, CSS &amp; JS. Zero React overhead.
         </h1>
-        <p className="mt-4 max-w-xl text-sm leading-relaxed text-[#888]">
-          <code className="font-mono text-[#ededed]">ncc</code> lowers App Router apps into hoisted{" "}
-          <code className="font-mono text-[#ededed]">&lt;template&gt;</code> elements, a Flat State Tree (
-          <code className="font-mono text-[#ededed]">$T</code>), and Vercel Build Output API v3.
+        <p className="mt-5 max-w-xl text-[16px] leading-relaxed text-[#71717a]">
+          <code className="rounded-md border border-[#e4e4e7] bg-[#f4f4f5] px-1.5 py-0.5 font-mono text-[13.5px] text-[#09090b]">
+            nat
+          </code>{" "}
+          lowers App Router apps into hoisted{" "}
+          <code className="rounded-md border border-[#e4e4e7] bg-[#f4f4f5] px-1.5 py-0.5 font-mono text-[13.5px] text-[#09090b]">
+            &lt;template&gt;
+          </code>{" "}
+          elements, zero-allocation Bitmask AOT signals, and Vercel Build Output API v3.
         </p>
 
-        <div className="mt-8 flex flex-wrap items-center gap-3">
-          <CopyCommand command="ncc compile -o .vercel/output" />
+        <div className="mt-9 flex flex-wrap items-center gap-3">
           <a
             href={DOWNLOAD_URL}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex h-10 items-center gap-1.5 rounded-md bg-[#3b62e8] px-4 text-xs font-medium text-white transition-colors hover:bg-[#4d72f0]"
+            className="inline-flex h-11 items-center gap-2 rounded-full bg-[#09090b] px-5 text-xs font-medium text-[#fafafa] transition-colors hover:bg-[#27272a]"
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5" aria-hidden="true">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
               <polyline points="7 10 12 15 17 10" />
               <line x1="12" y1="15" x2="12" y2="3" />
             </svg>
-            <span>Download</span>
+            <span>Download nat</span>
           </a>
+          <CopyCommand command="npm i -g @blissorg/native-next" />
           <Link
             href="/docs"
-            className="inline-flex h-10 items-center rounded-md border border-[#2a2a2a] bg-[#111] px-4 text-xs font-medium text-[#ededed] transition-colors hover:border-[#444] hover:text-white"
+            className="inline-flex h-11 items-center rounded-full border border-[#e4e4e7] bg-white px-5 text-xs font-medium text-[#09090b] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-colors hover:border-[#d4d4d8] hover:bg-[#f4f4f5]"
           >
-            Docs
+            Read Docs
           </Link>
           <a
             href={REPO_URL}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex h-10 items-center gap-1.5 px-2 text-xs text-[#888] transition-colors hover:text-white"
+            className="inline-flex h-11 items-center gap-1.5 px-3 text-xs font-medium text-[#71717a] transition-colors hover:text-[#09090b]"
           >
             <svg viewBox="0 0 24 24" fill="currentColor" className="h-4 w-4" aria-hidden="true">
               <path
@@ -79,131 +89,143 @@ export default function HomePage() {
         <CodeShowcase />
       </section>
 
-      {/* Open-source benchmark highlight */}
-      <section className="border-t border-[#1c1c1c] py-16">
+      {/* Benchmarks highlight */}
+      <section className="border-t border-[#e4e4e7] py-16">
         <div className="mb-6 flex flex-wrap items-baseline justify-between gap-2">
           <div>
-            <h2 className="text-sm font-medium text-white">Benchmark highlight</h2>
-            <p className="mt-1 text-xs text-[#666]">
-              <a
-                href="https://github.com/arhamkhnz/next-shadcn-admin-dashboard"
-                target="_blank"
-                rel="noreferrer"
-                className="font-mono text-[#aaa] underline decoration-[#333] underline-offset-4 hover:text-white"
-              >
-                arhamkhnz/next-shadcn-admin-dashboard
-              </a>{" "}
-              · 360 TS/TSX files · Next 16.5.3 / React 19.3.1 ·{" "}
-              <code className="font-mono text-[#888]">/dashboard/default</code>
-            </p>
-          </div>
-          <Link
-            href="/benchmarks"
-            className="text-xs text-[#6b8eff] transition-colors hover:text-white"
-          >
-            All 4 repos &amp; methodology →
-          </Link>
-        </div>
-
-        <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-[#1c1c1c] bg-[#1c1c1c] sm:grid-cols-4">
-          {[
-            ["14.6×", "Faster cold build", "3.88s vs 56.52s"],
-            ["2.42×", "Faster V8 script", "597.7 ms vs 1,446.0 ms"],
-            ["-35.7%", "Less JS heap", "8.65 MB vs 13.46 MB"],
-            ["-34.2%", "Gzipped JS", "872.4 KB vs 1,326.1 KB"],
-          ].map(([stat, label, detail]) => (
-            <div key={label} className="bg-black p-4">
-              <div className="font-mono text-xl font-semibold tracking-tight text-white">{stat}</div>
-              <div className="mt-1 text-xs text-[#aaa]">{label}</div>
-              <div className="mt-0.5 font-mono text-[11px] text-[#666]">{detail}</div>
-            </div>
-          ))}
-        </div>
-
-        {/* React 19 All-20-Primitives Gauntlet highlight */}
-        <div className="mb-4 mt-10 flex flex-wrap items-baseline justify-between gap-2">
-          <div>
-            <h3 className="text-xs font-medium text-white">React 19 All-20-Primitives Gauntlet (3-Way)</h3>
-            <p className="mt-0.5 text-xs text-[#666]">
-              All 19 React 19 hooks + <code className="font-mono text-[#888]">use()</code> + React 19.2 features · ~420 live components · 8/8 exact parity vs. Classic React 19 &amp; React Compiler
+            <span className="bliss-eyebrow bliss-eyebrow--emerald mb-3">Benchmarks</span>
+            <h2 className="text-xl font-semibold tracking-[-0.03em] text-[#09090b]">
+              React 19 All-20-Primitives Gauntlet (3-Way)
+            </h2>
+            <p className="mt-1 text-xs text-[#71717a]">
+              All 19 React 19 hooks + <code className="font-mono text-[#27272a]">use()</code> + React 19.2 features · ~420 live components · 8/8 exact parity vs. Classic React 19 &amp; React Compiler
             </p>
           </div>
           <Link
             href="/benchmarks#react19-gauntlet"
-            className="text-xs text-[#6b8eff] transition-colors hover:text-white"
+            className="text-xs font-medium text-[#7c3aed] transition-colors hover:text-[#09090b]"
           >
             Full gauntlet breakdown &amp; replicate →
           </Link>
         </div>
 
-        <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-[#1c1c1c] bg-[#1c1c1c] sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
           {[
             ["4.60×", "vs Classic React 19", "74.92 ms vs 344.82 ms"],
             ["2.38×", "vs React Compiler", "74.92 ms vs 178.47 ms"],
             ["2.81×", "Lower peak heap", "2.60 MB vs 7.31 MB RC"],
             ["-56.1%", "Smaller gzip JS", "32.87 KB vs 74.88 KB RC"],
           ].map(([stat, label, detail]) => (
-            <div key={label} className="bg-black p-4">
-              <div className="font-mono text-xl font-semibold tracking-tight text-white">{stat}</div>
-              <div className="mt-1 text-xs text-[#aaa]">{label}</div>
-              <div className="mt-0.5 font-mono text-[11px] text-[#666]">{detail}</div>
+            <div key={label} className="bliss-card p-5">
+              <div className="font-mono text-2xl font-semibold tracking-tight text-[#09090b]">{stat}</div>
+              <div className="mt-1.5 text-xs font-medium text-[#27272a]">{label}</div>
+              <div className="mt-0.5 font-mono text-[11px] text-[#71717a]">{detail}</div>
+            </div>
+          ))}
+        </div>
+
+        {/* Open-source repo highlight */}
+        <div className="mb-5 mt-12 flex flex-wrap items-baseline justify-between gap-2">
+          <div>
+            <h3 className="text-base font-semibold tracking-[-0.02em] text-[#09090b]">
+              Open-Source Production Dashboard
+            </h3>
+            <p className="mt-0.5 text-xs text-[#71717a]">
+              <a
+                href="https://github.com/arhamkhnz/next-shadcn-admin-dashboard"
+                target="_blank"
+                rel="noreferrer"
+                className="font-mono text-[#27272a] underline decoration-[#d4d4d8] underline-offset-4 hover:text-[#09090b]"
+              >
+                arhamkhnz/next-shadcn-admin-dashboard
+              </a>{" "}
+              · 360 TS/TSX files · Next 16.5.3 / React 19.3.1 ·{" "}
+              <code className="font-mono text-[#52525b]">/dashboard/default</code>
+            </p>
+          </div>
+          <Link
+            href="/benchmarks"
+            className="text-xs font-medium text-[#7c3aed] transition-colors hover:text-[#09090b]"
+          >
+            All 4 repos &amp; methodology →
+          </Link>
+        </div>
+
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+          {[
+            ["14.6×", "Faster cold build", "3.88s vs 56.52s"],
+            ["2.42×", "Faster V8 script", "597.7 ms vs 1,446.0 ms"],
+            ["-35.7%", "Less JS heap", "8.65 MB vs 13.46 MB"],
+            ["-34.2%", "Gzipped JS", "872.4 KB vs 1,326.1 KB"],
+          ].map(([stat, label, detail]) => (
+            <div key={label} className="bliss-card p-5">
+              <div className="font-mono text-2xl font-semibold tracking-tight text-[#09090b]">{stat}</div>
+              <div className="mt-1.5 text-xs font-medium text-[#27272a]">{label}</div>
+              <div className="mt-0.5 font-mono text-[11px] text-[#71717a]">{detail}</div>
             </div>
           ))}
         </div>
       </section>
 
       {/* Pipeline */}
-      <section className="border-t border-[#1c1c1c] py-16">
-        <h2 className="mb-6 text-sm font-medium text-white">Pipeline</h2>
-        <div className="divide-y divide-[#1c1c1c] border-y border-[#1c1c1c]">
-          {PIPELINE.map(([num, name, pkg, detail]) => (
-            <div
-              key={num}
-              className="grid grid-cols-1 gap-1 py-3.5 text-xs sm:grid-cols-[40px_110px_170px_1fr] sm:items-center sm:gap-4"
-            >
-              <span className="font-mono text-[#6b8eff]">{num}</span>
-              <span className="font-medium text-[#ededed]">{name}</span>
-              <code className="font-mono text-[#666]">{pkg}</code>
-              <span className="text-[#888]">{detail}</span>
-            </div>
-          ))}
+      <section className="border-t border-[#e4e4e7] py-16">
+        <span className="bliss-eyebrow bliss-eyebrow--blue mb-3">Architecture</span>
+        <h2 className="mb-6 text-xl font-semibold tracking-[-0.03em] text-[#09090b]">
+          5-Stage Compiler Pipeline
+        </h2>
+        <div className="overflow-hidden rounded-2xl border border-[#e4e4e7] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
+          <div className="divide-y divide-[#f0f0f1]">
+            {PIPELINE.map(([num, name, pkg, detail]) => (
+              <div
+                key={num}
+                className="grid grid-cols-1 gap-1 px-5 py-4 text-xs transition-colors hover:bg-[#09090b]/[0.015] sm:grid-cols-[44px_120px_180px_1fr] sm:items-center sm:gap-4"
+              >
+                <span className="font-mono font-semibold text-[#7c3aed]">{num}</span>
+                <span className="font-semibold text-[#09090b]">{name}</span>
+                <code className="font-mono text-[#71717a]">{pkg}</code>
+                <span className="text-[#52525b]">{detail}</span>
+              </div>
+            ))}
+          </div>
         </div>
       </section>
 
       {/* Design constraints */}
-      <section className="border-t border-[#1c1c1c] py-16">
-        <div className="grid grid-cols-1 gap-12 sm:grid-cols-2">
-          <div>
-            <h2 className="mb-4 text-sm font-medium text-white">Key mechanics</h2>
-            <ul className="space-y-2.5 text-xs leading-relaxed text-[#888]">
+      <section className="border-t border-[#e4e4e7] py-16">
+        <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
+          <div className="bliss-card p-6">
+            <h2 className="mb-4 text-base font-semibold tracking-[-0.02em] text-[#09090b]">Key mechanics</h2>
+            <ul className="space-y-3 text-xs leading-relaxed text-[#52525b]">
               <li>
-                <span className="text-[#ededed]">Flat State Tree ($T)</span> — State lives in numeric frames (
-                <code className="font-mono text-[#ccc]">$.v[i]</code>), not hook closures or fiber lists.
+                <span className="font-semibold text-[#09090b]">Bitmask AOT</span> — All 19 React 19 hooks compile to local{" "}
+                <code className="font-mono text-[#27272a]">let</code> slots + integer dirty bitmasks with zero Fiber tree.
               </li>
               <li>
-                <span className="text-[#ededed]">True RSC split</span> — Server Components stay in{" "}
-                <code className="font-mono text-[#ccc]">functions/_rsc/*</code>; only Server→Client entries split.
+                <span className="font-semibold text-[#09090b]">True RSC split</span> — Server Components stay in{" "}
+                <code className="font-mono text-[#27272a]">functions/_rsc/*</code>; only Server→Client entries split.
               </li>
               <li>
-                <span className="text-[#ededed]">Compat boundary</span> — Third-party UI (Radix, motion, etc.)
-                runs through <code className="font-mono text-[#ccc]">__nnCompatCall</code> with in-place morphing.
+                <span className="font-semibold text-[#09090b]">Compat boundary</span> — Third-party UI (Radix, motion, etc.)
+                runs through <code className="font-mono text-[#27272a]">__nnCompatCall</code> with in-place morphing.
               </li>
               <li>
-                <span className="text-[#ededed]">Persistent Node worker</span> —{" "}
-                <code className="font-mono text-[#ccc]">ncc start</code> supports{" "}
-                <code className="font-mono text-[#ccc]">cookies()</code>,{" "}
-                <code className="font-mono text-[#ccc]">headers()</code>, and SSE without respawning Node.
+                <span className="font-semibold text-[#09090b]">Persistent worker</span> —{" "}
+                <code className="font-mono text-[#27272a]">nat start</code> supports{" "}
+                <code className="font-mono text-[#27272a]">cookies()</code>,{" "}
+                <code className="font-mono text-[#27272a]">headers()</code>, and SSE on Node, Bun, or Deno.
               </li>
             </ul>
           </div>
 
-          <div>
-            <h2 className="mb-4 text-sm font-medium text-white">Parsers (no custom lexers)</h2>
-            <ul className="space-y-2 text-xs">
+          <div className="bliss-card p-6">
+            <h2 className="mb-4 text-base font-semibold tracking-[-0.02em] text-[#09090b]">
+              Official parsers only
+            </h2>
+            <ul className="space-y-2.5 text-xs">
               {PARSERS.map(([name, role]) => (
-                <li key={name} className="flex flex-col sm:flex-row sm:justify-between sm:gap-4">
-                  <code className="font-mono text-[#ededed]">{name}</code>
-                  <span className="text-[#666]">{role}</span>
+                <li key={name} className="flex flex-col border-b border-[#f0f0f1] pb-2 last:border-0 last:pb-0 sm:flex-row sm:justify-between sm:gap-4">
+                  <code className="font-mono font-medium text-[#09090b]">{name}</code>
+                  <span className="text-[#71717a]">{role}</span>
                 </li>
               ))}
             </ul>

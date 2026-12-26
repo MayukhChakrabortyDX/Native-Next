@@ -2,7 +2,7 @@
   <img src="website/public/icon.png" alt="Native Next logo" width="76" height="76" />
 </p>
 
-<h1 align="center">Native Next (<code>ncc</code>)</h1>
+<h1 align="center">Native Next (<code>nat</code>)</h1>
 
 <p align="center">
   <strong>Ahead-of-Time Go compiler for Next.js 16 + React 19 App Router.</strong><br/>
@@ -21,13 +21,13 @@
 
 ## Why Native Next?
 
-`ncc` is a strict **Next.js 16 + React 19 App Router** compiler written in Go. Instead of shipping a Virtual DOM reconciler and per-hook closure trees to the browser, `ncc`:
+`nat` is a strict **Next.js 16 + React 19 App Router** compiler written in Go. Instead of shipping a Virtual DOM reconciler and per-hook closure trees to the browser, `nat`:
 
 - **Hoists static JSX into `<template>` elements** cloned in C++ (`cloneNode(true)`) with direct DOM-walk bindings, fixed-sibling anchor elimination, and batched array updates.
 - **Stores reactive state in a Flat State Tree (`$T`)** — numeric-slot state frames (`$.v[i]`) with zero-copy borrowed parent references, eliminating per-signal closures.
 - **Links compilation units with whole-program LTO (`internal/link`)** — coalesces shared micro-chunks via a route-reachability cost model (zero module/singleton duplication) and emits `<link rel="modulepreload">` hints into SSR & SSG HTML.
 - **Preserves full RSC & ecosystem parity** — Server Components stay in `functions/_rsc/*` (bundled with `Conditions: ["react-server"]`), named-export island stubs tree-shake unused barrel exports, and third-party React libraries (Radix UI, TanStack Table, Recharts, FullCalendar, Zustand, Clerk, next-intl) run seamlessly through `@native-next/react-compat`.
-- **Supports Node.js, Bun, and Deno** — `ncc start` runs a persistent cross-runtime ESM worker (`node` default, selectable via `--rt node|bun|deno`).
+- **Supports Node.js, Bun, and Deno** — `nat start` runs a persistent cross-runtime ESM worker (`node` default, selectable via `--rt node|bun|deno`).
 - **Uses official parsers only** — zero custom regex lexers: Microsoft `tsgo` (AST + strict semantic type checking), `esbuild`, `tdewolff/parse/v2/css`, `tidwall/jsonc`, and `godotenv`.
 
 ---
@@ -36,7 +36,7 @@
 
 Measured on [`arhamkhnz/next-shadcn-admin-dashboard`](https://github.com/arhamkhnz/next-shadcn-admin-dashboard) (**39 App Router routes, 358 TS/TSX files, Next.js 16.5.3 / React 19.3.1, Recharts v3, Radix UI, TanStack Table, FullCalendar, Zustand, Tailwind v4**) on **AMD Ryzen 7 7700 · Windows 11 x64 · Node `v22.17.0` · Go `1.27.4`**. Zero dependency patches, **38/38 concrete routes + 5/5 interactive E2E flows passing with 0 console errors**.
 
-| Category | Metric | Next.js 16.5.3 | Native Next (`ncc`) | Delta |
+| Category | Metric | Next.js 16.5.3 | Native Next (`nat`) | Delta |
 |---|---|---:|---:|---|
 | **Build** | Cold build | 56.52s | **3.88s** | **14.6× faster** |
 | **Build** | Warm build | 12.56s | **4.18s** | **3.0× faster** |
@@ -54,22 +54,28 @@ Measured on [`arhamkhnz/next-shadcn-admin-dashboard`](https://github.com/arhamkh
 
 ## Quick Start
 
-### Option A: Download a Prebuilt Binary
+### Option A: Install via npm (Recommended)
+```bash
+npm i -g @blissorg/native-next
+```
+This installs the `nat` binary for your OS/CPU (Linux, macOS, Windows — `x64` & `arm64`) with zero `postinstall` scripts.
+
+### Option B: Download a Prebuilt Binary
 Grab the latest binary for Linux, macOS, or Windows from [GitHub Releases](https://github.com/MayukhChakrabortyDX/Native-Next/releases/latest).
 
-### Option B: Build from Source
+### Option C: Build from Source
 Prerequisites: **Go 1.27+**, **Node.js 22+** (or **Bun** / **Deno**), and **Git**.
 
 ```bash
 # macOS / Linux
 bash scripts/setup_tsgo.sh
-go build -o ncc ./cmd/ncc
+go build -o nat ./cmd/nat
 ```
 
 ```powershell
 # Windows (PowerShell)
 ./scripts/setup_tsgo.ps1
-go build -o ncc.exe ./cmd/ncc
+go build -o nat.exe ./cmd/nat
 ```
 
 ---
@@ -78,10 +84,10 @@ go build -o ncc.exe ./cmd/ncc
 
 ```text
 Usage:
-  ncc compile [dir] [flags]   Compile project to Vercel Build Output API v3
-  ncc start   [dir] [flags]   Serve compiled output with persistent server runtime
-  ncc dev     [dir] [flags]   Start local dev server with auto-rebuild + live reload
-  ncc version                 Print compiler version and commit
+  nat compile [dir] [flags]   Compile project to Vercel Build Output API v3
+  nat start   [dir] [flags]   Serve compiled output with persistent server runtime
+  nat dev     [dir] [flags]   Start local dev server with auto-rebuild + live reload
+  nat version                 Print compiler version and commit
 
 Compile Flags:
   -o, --out <dir>             Output directory (default: <dir>/.vercel/output)
@@ -97,12 +103,12 @@ Examples:
 
 ```bash
 # Compile a Next.js 16 App Router project
-ncc compile ./my-app
+nat compile ./my-app
 
 # Serve locally with Node.js (default), Bun, or Deno
-ncc start ./my-app --port 3000
-ncc start ./my-app --port 3000 --rt bun
-ncc start ./my-app --port 3000 --rt deno
+nat start ./my-app --port 3000
+nat start ./my-app --port 3000 --rt bun
+nat start ./my-app --port 3000 --rt deno
 
 # Deploy prebuilt output directly to Vercel
 cd my-app && vercel deploy --prebuilt --prod
@@ -128,7 +134,7 @@ For the full design deep-dive, see [ARCHITECTURE_WHITEPAPER.md](ARCHITECTURE_WHI
 
 ```text
 .
-├── cmd/ncc/                    # CLI entrypoint (`compile`, `start`, `dev`, `version`)
+├── cmd/nat/                    # CLI entrypoint (`compile`, `start`, `dev`, `version`)
 ├── internal/
 │   ├── understand/             # Stage 1: tsgo AST, App Router scanner, RSC boundary graph
 │   ├── transform/              # Stage 2: AOT JSX-to-template compiler, $T lowering, CSS modules
@@ -136,7 +142,7 @@ For the full design deep-dive, see [ARCHITECTURE_WHITEPAPER.md](ARCHITECTURE_WHI
 │   ├── bundle/                 # Stage 4: esbuild bundling, SSG, Vercel Build Output API v3
 │   ├── link/                   # Stage 5: Whole-program compilation-unit chunk linker (LTO)
 │   ├── build/                  # End-to-end pipeline orchestration & adapter wiring
-│   └── dev/                    # Local server (`ncc start` / `ncc dev`) with Node/Bun/Deno worker
+│   └── dev/                    # Local server (`nat start` / `nat dev`) with Node/Bun/Deno worker
 ├── modules/                    # Standalone stage binaries (understand, transform, construct, bundle)
 ├── pkg/adapter/                # Typed stage boundary interfaces
 ├── scripts/                    # setup_tsgo.{sh,ps1}, tsshim.go.tmpl, comprehensive-benchmark.mjs
@@ -163,6 +169,6 @@ Releases are automated via [.github/workflows/release.yml](.github/workflows/rel
 # Run all Go unit & integration tests
 go test ./cmd/... ./internal/...
 
-# Run the comprehensive Next.js 16 vs ncc benchmark suite
+# Run the comprehensive Next.js 16 vs nat benchmark suite
 node scripts/comprehensive-benchmark.mjs
 ```

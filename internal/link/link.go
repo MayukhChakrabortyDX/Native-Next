@@ -664,7 +664,7 @@ func LinkChunks(nnDir, metafileJSON string, opts Options) (*Stats, error) {
 	}
 
 	// Stage raw Pass 1 JS files into a temp dir so Pass 2 reads clean unmutated inputs.
-	rawDir, err := os.MkdirTemp("", "ncc-link-raw-*")
+	rawDir, err := os.MkdirTemp("", "nat-link-raw-*")
 	if err != nil {
 		return nil, fmt.Errorf("link: create raw dir: %w", err)
 	}
@@ -809,9 +809,9 @@ func emitLinkedGroup(
 		fmt.Fprintf(&entry, "export { %s } from %q;\n", strings.Join(specs, ", "), "./"+m)
 	}
 
-	const shimNS = "ncc-link-shim"
+	const shimNS = "nat-link-shim"
 	linkerPlugin := api.Plugin{
-		Name: "ncc-chunk-linker",
+		Name: "nat-chunk-linker",
 		Setup: func(build api.PluginBuild) {
 			build.OnResolve(api.OnResolveOptions{Filter: `\.js$`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 				if args.Namespace == shimNS {

@@ -175,12 +175,12 @@ export function CustomScrollbar() {
         }}
         className={`absolute right-[2px] top-0 rounded-full transition-[opacity,width,background-color] duration-200 ${
           dragging
-            ? "w-[7px] bg-[#6b8eff] opacity-100"
+            ? "w-[8px] bg-[#09090b]/50 opacity-100"
             : hovered
-              ? "w-[7px] bg-[#555] opacity-100"
+              ? "w-[8px] bg-[#09090b]/40 opacity-100"
               : isActive
-                ? "w-[5px] bg-[#3f3f46] opacity-90"
-                : "w-[5px] bg-[#3f3f46] opacity-0 md:opacity-75"
+                ? "w-[6px] bg-[#09090b]/25 opacity-90"
+                : "w-[6px] bg-[#09090b]/20 opacity-0 md:opacity-60"
         }`}
       />
     </div>

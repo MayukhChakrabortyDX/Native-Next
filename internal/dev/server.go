@@ -46,7 +46,7 @@ func Server(projectDir string, port int) error {
 		return err
 	}
 	staticDir := filepath.Join(stats.OutputDir, "static")
-	fmt.Printf("ncc dev: initial build in %s (%.2f KB js | %.2f KB css)\n",
+	fmt.Printf("nat dev: initial build in %s (%.2f KB js | %.2f KB css)\n",
 		stats.Duration.Round(time.Millisecond), float64(stats.JSBytes)/1024, float64(stats.CSSBytes)/1024)
 
 	var (
@@ -74,10 +74,10 @@ func Server(projectDir string, port int) error {
 				prev = next
 				s, err := build.Compile(stats.ProjectDir)
 				if err != nil {
-					fmt.Fprintf(os.Stderr, "ncc dev rebuild error: %v\n", err)
+					fmt.Fprintf(os.Stderr, "nat dev rebuild error: %v\n", err)
 					continue
 				}
-				fmt.Printf("ncc dev: rebuilt in %s (%.2f KB js | %.2f KB css)\n",
+				fmt.Printf("nat dev: rebuilt in %s (%.2f KB js | %.2f KB css)\n",
 					s.Duration.Round(time.Millisecond), float64(s.JSBytes)/1024, float64(s.CSSBytes)/1024)
 				broadcast()
 			}
@@ -146,7 +146,7 @@ func Server(projectDir string, port int) error {
 	})
 
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
-	fmt.Printf("ncc dev: listening on http://%s\n", addr)
+	fmt.Printf("nat dev: listening on http://%s\n", addr)
 	return http.ListenAndServe(addr, mux)
 }
 
@@ -177,7 +177,7 @@ func ServeStaticWithRuntime(targetDir string, port int, rt string) error {
 			outDir = altOut
 			staticDir = alt
 		} else {
-			return fmt.Errorf("no built output found at %s (run `ncc compile` first)", abs)
+			return fmt.Errorf("no built output found at %s (run `nat compile` first)", abs)
 		}
 	}
 
@@ -195,9 +195,9 @@ func ServeStaticWithRuntime(targetDir string, port int, rt string) error {
 
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	if runner != nil {
-		fmt.Printf("ncc start: serving %s at http://%s (runtime: %s, functions: %d, middleware: %v)\n", staticDir, addr, runner.runtime, len(runner.routes), runner.middlewareEntry != "")
+		fmt.Printf("nat start: serving %s at http://%s (runtime: %s, functions: %d, middleware: %v)\n", staticDir, addr, runner.runtime, len(runner.routes), runner.middlewareEntry != "")
 	} else {
-		fmt.Printf("ncc start: serving %s at http://%s\n", staticDir, addr)
+		fmt.Printf("nat start: serving %s at http://%s\n", staticDir, addr)
 		if info, statErr := os.Stat(filepath.Join(outDir, "functions")); statErr == nil && info.IsDir() {
 			fmt.Println("  tip: pass --rt node|bun|deno to execute server functions locally")
 		}

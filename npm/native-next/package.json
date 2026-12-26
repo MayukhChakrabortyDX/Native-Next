@@ -1,0 +1,42 @@
+{
+  "name": "@blissorg/native-next",
+  "version": "0.1.0",
+  "description": "Native Next Compiler (nat) — Ahead-of-time Next.js 16 + React 19 compiler to pure HTML, CSS & JS with zero Virtual DOM. A Bliss Product.",
+  "homepage": "https://native-next.vercel.app",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MayukhChakrabortyDX/Native-Next.git"
+  },
+  "bugs": {
+    "url": "https://github.com/MayukhChakrabortyDX/Native-Next/issues"
+  },
+  "license": "MIT",
+  "keywords": [
+    "nextjs",
+    "react",
+    "react-19",
+    "compiler",
+    "aot",
+    "native-next",
+    "nat",
+    "bliss"
+  ],
+  "bin": {
+    "nat": "bin/nat.js"
+  },
+  "files": [
+    "bin/nat.js",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "@blissorg/native-next-linux-x64": "0.1.0",
+    "@blissorg/native-next-linux-arm64": "0.1.0",
+    "@blissorg/native-next-darwin-x64": "0.1.0",
+    "@blissorg/native-next-darwin-arm64": "0.1.0",
+    "@blissorg/native-next-win32-x64": "0.1.0",
+    "@blissorg/native-next-win32-arm64": "0.1.0"
+  }
+}
