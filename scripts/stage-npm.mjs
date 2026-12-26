@@ -43,7 +43,7 @@ for (const t of TARGETS) {
     homepage: "https://native-next.vercel.app",
     repository: {
       type: "git",
-      url: "https://github.com/MayukhChakrabortyDX/Native-Next.git",
+      url: "git+https://github.com/MayukhChakrabortyDX/Native-Next.git",
     },
     license: "MIT",
     os: [t.npmOs],

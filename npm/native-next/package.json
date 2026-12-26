@@ -5,7 +5,7 @@
   "homepage": "https://native-next.vercel.app",
   "repository": {
     "type": "git",
-    "url": "https://github.com/MayukhChakrabortyDX/Native-Next.git"
+    "url": "git+https://github.com/MayukhChakrabortyDX/Native-Next.git"
   },
   "bugs": {
     "url": "https://github.com/MayukhChakrabortyDX/Native-Next/issues"
