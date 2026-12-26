@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -95,11 +96,11 @@ func main() {
 
 	case "version", "-v", "--version":
 		if buildDate != "" {
-			fmt.Printf("nat v%s (%s, %s) — Native Next Compiler (A Bliss Product)\n", strings.TrimPrefix(version, "v"), commit, buildDate)
+			fmt.Printf("nat v%s (%s, %s) — Platform %s\n", strings.TrimPrefix(version, "v"), commit, buildDate, platformLabel())
 		} else {
-			fmt.Printf("nat v%s (%s) — Native Next Compiler (A Bliss Product)\n", strings.TrimPrefix(version, "v"), commit)
+			fmt.Printf("nat v%s (%s) — Platform %s\n", strings.TrimPrefix(version, "v"), commit, platformLabel())
 		}
-		fmt.Println("https://native-next.vercel.app")
+		fmt.Println("A Bliss Product · https://native-next.vercel.app")
 
 	case "help", "-h", "--help":
 		printUsage()
@@ -269,8 +270,21 @@ func parseDevArgs(args []string) (dir string, port int, err error) {
 	return dir, port, nil
 }
 
+func platformLabel() string {
+	osName := runtime.GOOS
+	switch runtime.GOOS {
+	case "windows":
+		osName = "Windows"
+	case "darwin":
+		osName = "macOS"
+	case "linux":
+		osName = "Linux"
+	}
+	return fmt.Sprintf("%s (%s)", osName, runtime.GOARCH)
+}
+
 func printUsage() {
-	fmt.Printf("Native Next Compiler (nat v%s) — Next.js 16 App Router AOT compiler\n", strings.TrimPrefix(version, "v"))
+	fmt.Printf("Native Next Compiler (nat v%s) — Platform %s\n", strings.TrimPrefix(version, "v"), platformLabel())
 	fmt.Println("A Bliss Product · https://native-next.vercel.app")
 	fmt.Println()
 	fmt.Println("Usage:")
