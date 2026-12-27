@@ -49,6 +49,7 @@ func CompileFileWithHooks(filename string, src string, externalHooks map[string]
 
 	// Track and strip directives/React imports; rewrite next/* imports via AST spans.
 	helpers := map[string]bool{}
+	nextHelpers := map[string]bool{}
 	var keptImports []string
 	var reactImportsInfo []tsshim.ImportInfo
 	var impEdits []tsshim.TextEdit
@@ -229,6 +230,7 @@ func CompileFileWithHooks(filename string, src string, externalHooks map[string]
 		}
 		lctx := &lowerContext{
 			helpers:      helpers,
+			nextHelpers:  nextHelpers,
 			signals:      map[string]string{},
 			memos:        map[string]bool{},
 			refs:         map[string]bool{},
@@ -291,12 +293,19 @@ func CompileFileWithHooks(filename string, src string, externalHooks map[string]
 	}
 	out.WriteString(code[cursor:])
 
-	// Compat JSX pass: lower all remaining JSX syntax (inside non-pure compat components,
-	// helper functions, arrow components, object properties, or ternary branches) into
-	// standard React 19 `createElement` (`_nnH`) calls so compat components run under
-	// a unified `_currentInst` and zero raw JSX survives into strict TypeScript output.
+	// Compat JSX pass: first promote qualifying Compat-bailed PascalCase component returns
+	// (>= 2 static HTML tags) to Tier 2 Block AOT (`$blk` + Hole-3), then lower all remaining
+	// JSX syntax into standard React 19 `createElement` (`_nnH`) calls so zero raw JSX survives.
 	finalBody := out.String()
-	usedCompatJSX := false
+	usedTier2Blk := false
+	blkCounter := 0
+	if isJSXFile && !res.IsServer && strings.Contains(finalBody, "<") {
+		if t2Body, ok := lowerTier2CompatReturns(finalBody, &hoistedTemplates, &blkCounter); ok {
+			finalBody = t2Body
+			usedTier2Blk = true
+		}
+	}
+	usedCompatJSX := strings.Contains(finalBody, "_nnH(") || strings.Contains(finalBody, "_nnF")
 	if isJSXFile {
 		for pass := 0; pass < 8; pass++ {
 			postSF := tsshim.Parse("stage_post.tsx", finalBody, tsshim.ScriptKindTSX)
@@ -333,8 +342,12 @@ func CompileFileWithHooks(filename string, src string, externalHooks map[string]
 	// After all lowering passes, forward ONLY React imports that are still referenced
 	// in finalBody (e.g. inside custom hooks like useAuth() or compat components).
 	// Fully lowered Pure AOT components stay 100% zero-runtime with zero react-compat import.
-	if usedCompatJSX {
+	if usedCompatJSX && usedTier2Blk {
+		keptImports = append([]string{`import { createElement as _nnH, Fragment as _nnF, $blk } from "@native-next/react-compat";`}, keptImports...)
+	} else if usedCompatJSX {
 		keptImports = append([]string{`import { createElement as _nnH, Fragment as _nnF } from "@native-next/react-compat";`}, keptImports...)
+	} else if usedTier2Blk {
+		keptImports = append([]string{`import { $blk } from "@native-next/react-compat";`}, keptImports...)
 	}
 	if len(reactImportsInfo) > 0 {
 		stillUsed := collectReferencedIdents(finalBody)
@@ -362,6 +375,14 @@ func CompileFileWithHooks(filename string, src string, externalHooks map[string]
 		}
 		sort.Strings(names)
 		header.WriteString(fmt.Sprintf("import { %s } from \"@native-next/runtime\";\n", strings.Join(names, ", ")))
+	}
+	if len(nextHelpers) > 0 {
+		names := make([]string, 0, len(nextHelpers))
+		for k := range nextHelpers {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		header.WriteString(fmt.Sprintf("import { %s } from \"@native-next/next\";\n", strings.Join(names, ", ")))
 	}
 	for _, imp := range keptImports {
 		header.WriteString(imp)
@@ -424,7 +445,7 @@ func lowerComponentBody(body string, lctx *lowerContext, restProp string) string
 			if len(h.Args) >= 1 && ((len(h.Bindings) >= 1 && h.Bindings[0] != "") || len(h.ObjBindings) > 0 || h.ObjRest != "") {
 				totalStateSlots++
 			}
-		case "useFormStatus":
+		case "useFormStatus", "usePathname", "useSearchParams", "useParams":
 			if (len(h.Bindings) >= 1 && h.Bindings[0] != "") || len(h.ObjBindings) > 0 || h.ObjRest != "" {
 				totalStateSlots++
 			}
@@ -666,8 +687,8 @@ func lowerComponentBody(body string, lctx *lowerContext, restProp string) string
 					skipDecls[name] = true
 				}
 			}
-		case "useContext", "useSyncExternalStore", "useFormStatus":
-			if h.Hook == "useFormStatus" || len(h.Args) >= 1 {
+		case "useContext", "useSyncExternalStore", "useFormStatus", "usePathname", "useSearchParams", "useParams":
+			if h.Hook == "useFormStatus" || h.Hook == "usePathname" || h.Hook == "useSearchParams" || h.Hook == "useParams" || len(h.Args) >= 1 {
 				if lctx.isBitMode() {
 					if len(h.Bindings) >= 1 && h.Bindings[0] != "" {
 						name := h.Bindings[0]
@@ -676,7 +697,7 @@ func lowerComponentBody(body string, lctx *lowerContext, restProp string) string
 						skipDecls[name] = true
 					} else if len(h.ObjBindings) > 0 || h.ObjRest != "" {
 						prefix := "_ctx$"
-						if h.Hook == "useSyncExternalStore" {
+						if h.Hook == "useSyncExternalStore" || h.Hook == "usePathname" || h.Hook == "useSearchParams" || h.Hook == "useParams" {
 							prefix = "_ses$"
 						}
 						boxVar := fmt.Sprintf("%s%d", prefix, len(lctx.bit.slots))
@@ -1026,12 +1047,48 @@ func lowerHookCall(h tsshim.HookCall, lctx *lowerContext) (string, bool) {
 			idx, init, dispatch, idx, reducer, idx,
 		), true
 
-	case "useSyncExternalStore":
-		if len(h.Args) < 2 {
-			return "", false
+	case "useRouter":
+		lctx.useNext("__nnRouter")
+		if len(h.Bindings) >= 1 && h.Bindings[0] != "" {
+			return fmt.Sprintf("const %s: any = __nnRouter;", h.Bindings[0]), true
 		}
-		rawSub := strings.TrimSpace(h.Args[0])
-		rawSnap := strings.TrimSpace(h.Args[1])
+		if len(h.ObjBindings) > 0 {
+			var parts []string
+			for _, ob := range h.ObjBindings {
+				if ob.Default != "" {
+					parts = append(parts, fmt.Sprintf("%s: %s = %s", ob.Key, ob.Local, ob.Default))
+				} else if ob.Key != ob.Local {
+					parts = append(parts, fmt.Sprintf("%s: %s", ob.Key, ob.Local))
+				} else {
+					parts = append(parts, ob.Local)
+				}
+			}
+			return fmt.Sprintf("const { %s }: any = __nnRouter;", strings.Join(parts, ", ")), true
+		}
+		return "", true
+
+	case "useSyncExternalStore", "usePathname", "useSearchParams", "useParams":
+		var rawSub, rawSnap string
+		switch h.Hook {
+		case "usePathname":
+			lctx.useNext("__nnSubPathname")
+			lctx.useNext("__nnGetPathname")
+			rawSub, rawSnap = "__nnSubPathname", "__nnGetPathname"
+		case "useSearchParams":
+			lctx.useNext("__nnSubSearch")
+			lctx.useNext("__nnGetSearchParams")
+			rawSub, rawSnap = "__nnSubSearch", "__nnGetSearchParams"
+		case "useParams":
+			lctx.useNext("__nnSubParams")
+			lctx.useNext("__nnGetParams")
+			rawSub, rawSnap = "__nnSubParams", "__nnGetParams"
+		default:
+			if len(h.Args) < 2 {
+				return "", false
+			}
+			rawSub = strings.TrimSpace(h.Args[0])
+			rawSnap = strings.TrimSpace(h.Args[1])
+		}
 		subExpr := lctx.rewriteExpr(rawSub)
 		snapExpr := lctx.rewriteExpr(rawSnap)
 		if lctx.isBitMode() {

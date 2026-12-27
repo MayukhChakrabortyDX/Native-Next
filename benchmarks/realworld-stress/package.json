@@ -1,0 +1,23 @@
+{
+  "name": "nat-realworld-stress",
+  "private": true,
+  "type": "module",
+  "description": "Unbiased 4-way Real-World Production Stress Benchmark: Classic React 19 vs React Compiler vs Old nat v0.4.0 vs New nat (Tier 1 + Tier 2 Block AOT).",
+  "scripts": {
+    "build": "vite build",
+    "build:compiled": "vite build --config vite.compiled.config.ts",
+    "bench": "node run-benchmark.mjs"
+  },
+  "dependencies": {
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "babel-plugin-react-compiler": "^1.0.0",
+    "typescript": "^5.8.0",
+    "vite": "^6.3.0"
+  }
+}

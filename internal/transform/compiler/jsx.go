@@ -36,6 +36,7 @@ type lowerContext struct {
 	templates    []string
 	bindings     []string
 	helpers      map[string]bool
+	nextHelpers  map[string]bool
 	signals      map[string]string // stateVar -> setter
 	memos        map[string]bool
 	refs         map[string]bool   // local useRef bindings (guaranteed stable { current } object, 0 bits)
@@ -82,6 +83,12 @@ func (c *lowerContext) hasTreeDeps(deps []string) (hasTree bool, boxDeps []strin
 
 func (c *lowerContext) use(helper string) {
 	c.helpers[helper] = true
+}
+
+func (c *lowerContext) useNext(helper string) {
+	if c.nextHelpers != nil {
+		c.nextHelpers[helper] = true
+	}
 }
 
 func (c *lowerContext) nextVar(prefix string) string {

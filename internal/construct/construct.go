@@ -709,6 +709,13 @@ declare module "@native-next/next" {
   export const usePathname: any;
   export const useSearchParams: any;
   export const useParams: any;
+  export const __nnRouter: any;
+  export function __nnSubPathname(cb: () => void): () => void;
+  export function __nnGetPathname(): string;
+  export function __nnSubSearch(cb: () => void): () => void;
+  export function __nnGetSearchParams(): URLSearchParams;
+  export function __nnSubParams(cb: () => void): () => void;
+  export function __nnGetParams(): Record<string, any>;
   export const useSelectedLayoutSegment: any;
   export const useSelectedLayoutSegments: any;
   export const useServerInsertedHTML: any;
@@ -743,6 +750,7 @@ declare module "@native-next/server" {
 declare module "@native-next/react-compat" {
   const React: any;
   export default React;
+  export function $blk(html: string, walks: number[], ops: any[], isSVG?: boolean): ((v: any[]) => any) & { k: (k: any, v: any[]) => any };
   export type ReactNode = any;
   export type ReactElement<P = any> = any;
   export type FC<P = {}> = (props: P) => any;

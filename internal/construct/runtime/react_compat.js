@@ -4,7 +4,7 @@
 // Returns real DOM Nodes directly (with SVG namespace support) — zero Fiber, zero VDOM.
 // Completely tree-shaken away (0 bytes) if no imported package references React.
 
-import { toNodes, pushCtx, popCtx, snapCtx, runCtx, onCleanup, applyDocAttrs, $fl, $flSync, $id, $ref, $unmount, $trEnter, $trExit, $onTrEnd, $addTrType, $getTrTypes, $defer, $formCtx, $formAct, $formBtnAct, requestFormReset, $actHidden, $actEnterHidden, $actExitHidden, $suspendTree, $resumeTree, $cprop, $hoistHead, prefetchDNS, preconnect, preload, preloadModule, preinit, preinitModule } from "@native-next/runtime";
+import { template, $reconcile, toNodes, pushCtx, popCtx, snapCtx, runCtx, onCleanup, applyDocAttrs, $fl, $flSync, $id, $ref, $unmount, $trEnter, $trExit, $onTrEnd, $addTrType, $getTrTypes, $defer, $formCtx, $formAct, $formBtnAct, requestFormReset, $actHidden, $actEnterHidden, $actExitHidden, $suspendTree, $resumeTree, $cprop, $hoistHead, prefetchDNS, preconnect, preload, preloadModule, preinit, preinitModule } from "@native-next/runtime";
 
 function _shallowEqual(a, b) {
   if (Object.is(a, b)) return true;
@@ -529,11 +529,36 @@ function _runRerender(inst) {
     let nextNodes;
     try {
       out = inst.invoke();
-      _suppressRefs++;
-      try {
-        nextNodes = _evalChildren(inst, out);
-      } finally {
-        _suppressRefs--;
+      // Tier 2 Block AOT fast path: same compiled block -> patch dynamic slots in-place,
+      // skipping _evalChildren, _reconcileNodes, and _morphNode completely!
+      if (inst._blk && out && out.$$blk === inst._blk.def) {
+        inst._blk.def.p(inst._blk, out.v);
+        if (inst.pendingInsertionEffects && inst.pendingInsertionEffects.length > 0) {
+          _runEffectList(inst, inst.pendingInsertionEffects.splice(0, inst.pendingInsertionEffects.length));
+        }
+        if (inst.pendingLayoutEffects && inst.pendingLayoutEffects.length > 0) {
+          _runEffectList(inst, inst.pendingLayoutEffects.splice(0, inst.pendingLayoutEffects.length));
+        }
+        if (inst.pendingEffects && inst.pendingEffects.length > 0) {
+          _queueEffects(inst);
+        }
+        return;
+      }
+      if (inst._blk) {
+        _disposeBlk(inst._blk);
+        inst._blk = null;
+      }
+      if (out && out.$$blk) {
+        const b = out.$$blk.m(out.v);
+        inst._blk = b;
+        nextNodes = [b.root];
+      } else {
+        _suppressRefs++;
+        try {
+          nextNodes = _evalChildren(inst, out);
+        } finally {
+          _suppressRefs--;
+        }
       }
     } catch (err) {
       const isThenable = err && typeof err.then === "function";
@@ -967,6 +992,10 @@ export function createElement(type, props, ...rest) {
                 try { h.cleanup(); } catch {}
               }
             }
+            if (inst._blk) {
+              _disposeBlk(inst._blk);
+              inst._blk = null;
+            }
             _disposeNodes(_collectLiveNodes(inst.nodes, inst.anchor ? inst.anchor.parentNode : null, inst));
             inst.nodes = [];
           };
@@ -985,6 +1014,11 @@ export function createElement(type, props, ...rest) {
             _currentInst = prevInst;
           }
           if (inst.hooks.length === 0 && !inst.ctxSubs && (parentOwner || Object.keys(callProps).length === 0)) {
+            if (out && out.$$blk) {
+              const b = out.$$blk.m(out.v);
+              b.root.__nnDispose = () => _disposeBlk(b);
+              return b.root;
+            }
             return out;
           }
           initAnchor();
@@ -992,7 +1026,14 @@ export function createElement(type, props, ...rest) {
             parentOwner._children.push(inst);
             parentOwner._childCursor++;
           }
-          const nodes = _evalChildren(inst, out);
+          let nodes;
+          if (out && out.$$blk) {
+            const b = out.$$blk.m(out.v);
+            inst._blk = b;
+            nodes = [b.root];
+          } else {
+            nodes = _evalChildren(inst, out);
+          }
           inst.nodes = nodes;
           _tagOwner(nodes, inst);
           if ($actHidden()) {
@@ -2036,9 +2077,315 @@ export function createRoot(container) {
       container.replaceChildren(...toNodes(node));
     },
     unmount() {
+      const ch = Array.from(container.childNodes);
+      for (let i = 0; i < ch.length; i++) $unmount(ch[i]);
       container.replaceChildren();
     },
   };
+}
+
+// --- Tier 2 Block AOT Runtime ($blk + Hole-3 Isolated Slots) ---
+// Compact data-driven Block AOT interpreter: keeps normal Compat hook execution while
+// compiling JSX returns to hoisted <template> + surgical O(1) slot patching (zero VDOM/morphDOM).
+const _BUBBLING_EV = { click: 1, input: 1, keydown: 1, keyup: 1, change: 1, submit: 1, pointerdown: 1, pointerup: 1 };
+
+function _createHoleSlot(anchor) {
+  return {
+    anchor,
+    nodes: [],
+    owner: { _children: [], _prevChildren: null, _childCursor: 0, disposed: false },
+    t1Type: null,
+    t1Props: null,
+    t1Node: null,
+    blk: null,
+  };
+}
+
+function _disposeHoleSlot(slot) {
+  if (!slot) return;
+  if (slot.blk) {
+    _disposeBlk(slot.blk);
+    slot.blk = null;
+  }
+  if (slot.owner && slot.owner._children.length > 0) {
+    for (let i = 0; i < slot.owner._children.length; i++) {
+      const ch = slot.owner._children[i];
+      if (ch && ch.anchor && typeof ch.anchor.__nnDispose === "function") ch.anchor.__nnDispose();
+    }
+    slot.owner._children.length = 0;
+  }
+  for (let i = 0; i < slot.nodes.length; i++) $unmount(slot.nodes[i]);
+  slot.nodes.length = 0;
+  slot.t1Type = null;
+  slot.t1Props = null;
+  slot.t1Node = null;
+}
+
+function _patchHoleSlot(slot, val) {
+  const anchor = slot.anchor;
+  const parent = anchor.parentNode;
+  // Empty / falsy value -> unmount slot cleanly
+  if (val == null || val === false || val === true) {
+    if (slot.nodes.length > 0 || slot.blk) _disposeHoleSlot(slot);
+    return;
+  }
+  // Nested Tier 2 Block inside a hole slot
+  if (val.$$blk) {
+    if (slot.blk && slot.blk.def === val.$$blk) {
+      slot.blk.def.p(slot.blk, val.v);
+      return;
+    }
+    _disposeHoleSlot(slot);
+    const b = val.$$blk.m(val.v);
+    slot.blk = b;
+    slot.nodes = [b.root];
+    if (parent) parent.insertBefore(b.root, anchor);
+    return;
+  }
+  // Direct Tier-1 Pure Bitmask AOT child fast path ($u(mask) without Compat overhead)
+  if (val.$$nn && typeof val.type === "function" && val.type.__nnNative && val.type.$m) {
+    const np = val.props || {};
+    if (slot.t1Type === val.type && slot.t1Node && typeof slot.t1Node.$u === "function") {
+      const pm = val.type.$m;
+      const box = slot.t1Props;
+      let mask = 0;
+      let canDirect = true;
+      for (const k in np) {
+        if (!Object.is(box[k], np[k])) {
+          if (pm[k]) { box[k] = np[k]; mask |= pm[k]; }
+          else { canDirect = false; break; }
+        }
+      }
+      if (canDirect) {
+        for (const k in box) {
+          if (!(k in np) && box[k] !== undefined) {
+            if (pm[k]) { box[k] = undefined; mask |= pm[k]; }
+            else { canDirect = false; break; }
+          }
+        }
+      }
+      if (canDirect) {
+        if (mask) slot.t1Node.$u(mask);
+        return;
+      }
+    }
+    _disposeHoleSlot(slot);
+    const box = { ...np };
+    const node = val.type(box);
+    slot.t1Type = val.type;
+    slot.t1Props = box;
+    slot.t1Node = node;
+    const ns = toNodes(node);
+    slot.nodes = ns;
+    if (parent) {
+      for (let i = 0; i < ns.length; i++) parent.insertBefore(ns[i], anchor);
+    }
+    return;
+  }
+  // Primitive text
+  if (typeof val === "string" || typeof val === "number") {
+    const s = String(val);
+    if (slot.nodes.length === 1 && slot.nodes[0].nodeType === 3) {
+      if (slot.nodes[0].data !== s) slot.nodes[0].data = s;
+      return;
+    }
+    _disposeHoleSlot(slot);
+    const tn = document.createTextNode(s);
+    slot.nodes = [tn];
+    if (parent) parent.insertBefore(tn, anchor);
+    return;
+  }
+  // General Compat child / Fragment / array -> evaluate under isolated per-slot owner (0 sibling steals!)
+  if (slot.blk || slot.t1Type) _disposeHoleSlot(slot);
+  const nextNodes = _evalChildren(slot.owner, val);
+  if (parent) {
+    slot.nodes = _reconcileNodes(parent, slot.nodes, nextNodes, anchor, slot.owner);
+  } else {
+    slot.nodes = nextNodes;
+  }
+}
+
+function _applyBlkOp(el, op, arg, val, prev, slotHolder, idx) {
+  switch (op) {
+    case 0: // OP_TEXT
+      el.textContent = val == null || val === false ? "" : String(val);
+      return;
+    case 1: // OP_CLASS
+      el.className = val == null || val === false ? "" : String(val);
+      return;
+    case 2: // OP_ATTR
+      if (val == null || val === false) el.removeAttribute(arg);
+      else el.setAttribute(arg, val === true ? "" : String(val));
+      return;
+    case 3: // OP_PROP
+      el[arg] = val;
+      return;
+    case 4: // OP_EVENT
+      if (_BUBBLING_EV[arg]) {
+        el["$$" + arg] = typeof val === "function" ? val : null;
+      } else {
+        if (!el.__nnEvs) el.__nnEvs = Object.create(null);
+        if (!(arg in el.__nnEvs)) {
+          el.addEventListener(arg, (e) => {
+            const fn = el.__nnEvs && el.__nnEvs[arg];
+            if (typeof fn === "function") fn(e);
+          });
+        }
+        el.__nnEvs[arg] = typeof val === "function" ? val : null;
+      }
+      return;
+    case 5: // OP_STYLE
+      if (typeof val === "string") {
+        el.style.cssText = val;
+      } else if (val && typeof val === "object") {
+        if (prev && typeof prev === "object") {
+          for (const k in prev) {
+            if (!(k in val)) {
+              if (k.startsWith("--")) el.style.removeProperty(k);
+              else el.style[k] = "";
+            }
+          }
+        }
+        for (const k in val) {
+          const sv = val[k];
+          if (sv == null) {
+            if (k.startsWith("--")) el.style.removeProperty(k);
+            else el.style[k] = "";
+          } else if (k.startsWith("--")) {
+            el.style.setProperty(k, String(sv));
+          } else {
+            el.style[k] = (typeof sv === "number" && sv !== 0 && !UNITLESS_STYLES.test(k)) ? sv + "px" : String(sv);
+          }
+        }
+      } else {
+        el.style.cssText = "";
+      }
+      return;
+    case 6: { // OP_HOLE (Hole-3 isolated slot)
+      let sl = slotHolder[idx];
+      if (!sl) {
+        sl = _createHoleSlot(el);
+        slotHolder[idx] = sl;
+      }
+      _patchHoleSlot(sl, val);
+      return;
+    }
+    case 7: { // OP_LIST (Opaque keyed Sub-Block list via $reconcile LIS)
+      el.__nnPortalTarget = true;
+      const oldEntries = slotHolder[idx] || [];
+      const arr = Array.isArray(val) ? val : [];
+      if (arr.length === 0) {
+        for (let i = 0; i < oldEntries.length; i++) _disposeBlk(oldEntries[i].b);
+        if (oldEntries.length > 0) el.textContent = "";
+        slotHolder[idx] = [];
+        return;
+      }
+      const oldMap = new Map();
+      for (let i = 0; i < oldEntries.length; i++) oldMap.set(oldEntries[i].k, oldEntries[i]);
+      const seen = new Set();
+      const nextEntries = new Array(arr.length);
+      for (let i = 0; i < arr.length; i++) {
+        const item = arr[i];
+        const k = item.k;
+        seen.add(k);
+        let en = oldMap.get(k);
+        if (en && en.b.def === item.$$blk) {
+          en.b.def.p(en.b, item.v);
+        } else {
+          if (en) _disposeBlk(en.b);
+          const b = item.$$blk.m(item.v);
+          en = { k, n: b.root, b };
+        }
+        nextEntries[i] = en;
+      }
+      for (let i = 0; i < oldEntries.length; i++) {
+        if (!seen.has(oldEntries[i].k)) {
+          _disposeBlk(oldEntries[i].b);
+          oldEntries[i].n.remove();
+        }
+      }
+      $reconcile(el, oldEntries, nextEntries, null, false);
+      slotHolder[idx] = nextEntries;
+      return;
+    }
+  }
+}
+
+function _disposeBlk(b) {
+  if (!b) return;
+  if (b.slots) {
+    for (let i = 0; i < b.slots.length; i++) {
+      const s = b.slots[i];
+      if (!s) continue;
+      if (Array.isArray(s)) {
+        for (let j = 0; j < s.length; j++) _disposeBlk(s[j].b);
+      } else {
+        _disposeHoleSlot(s);
+      }
+    }
+    b.slots = null;
+  }
+  const ops = b.def.ops;
+  for (let i = 0; i < ops.length; i += 3) {
+    if (ops[i + 1] === 4) {
+      const el = b.els[ops[i]];
+      const arg = ops[i + 2];
+      if (el) {
+        if (_BUBBLING_EV[arg]) el["$$" + arg] = null;
+        else if (el.__nnEvs) el.__nnEvs[arg] = null;
+      }
+    }
+  }
+}
+
+export function $blk(html, walks, ops, isSVG) {
+  const tmpl = template(html, isSVG);
+  const def = {
+    ops,
+    m(v) {
+      const root = tmpl();
+      const els = [root];
+      for (let i = 0; i < walks.length; i += 2) {
+        let cur = els[walks[i]];
+        const hop = walks[i + 1];
+        if (hop === -1) cur = cur.firstElementChild;
+        else if (hop === -2) cur = cur.nextElementSibling;
+        else if (hop === 0) cur = cur.firstChild;
+        else if (hop === 1) cur = cur.nextSibling;
+        else {
+          for (let h = 0; h < hop; h++) cur = cur.nextSibling;
+        }
+        els.push(cur);
+      }
+      const nSlots = ops.length / 3;
+      const prev = new Array(nSlots);
+      const slots = new Array(nSlots);
+      for (let k = 0; k < nSlots; k++) {
+        const val = v[k];
+        prev[k] = val;
+        _applyBlkOp(els[ops[k * 3]], ops[k * 3 + 1], ops[k * 3 + 2], val, undefined, slots, k);
+      }
+      return { def, root, els, prev, slots };
+    },
+    p(b, v) {
+      const prev = b.prev;
+      const els = b.els;
+      const slots = b.slots;
+      const nSlots = ops.length / 3;
+      for (let k = 0; k < nSlots; k++) {
+        const nv = v[k];
+        const op = ops[k * 3 + 1];
+        if (op === 6 || op === 7 || !Object.is(prev[k], nv)) {
+          const ov = prev[k];
+          prev[k] = nv;
+          _applyBlkOp(els[ops[k * 3]], op, ops[k * 3 + 2], nv, ov, slots, k);
+        }
+      }
+    },
+  };
+  const fn = (v) => ({ $$blk: def, v });
+  fn.k = (k, v) => ({ k, $$blk: def, v });
+  return fn;
 }
 
 export function hydrateRoot(container, node) {

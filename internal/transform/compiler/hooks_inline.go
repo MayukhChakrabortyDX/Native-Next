@@ -142,26 +142,32 @@ func expandCustomHookCall(def *tsshim.CustomHookDef, call tsshim.HookCall, seq i
 
 	if hasObjBindings {
 		if def.ReturnObj == nil {
-			// Hook doesn't return an object literal; bail out cleanly to Compat.
-			return "", false
-		}
-		for _, ob := range call.ObjBindings {
-			rawExpr, exists := def.ReturnObj[ob.Key]
-			if !exists {
-				if ob.Default != "" {
-					epilogue = append(epilogue, fmt.Sprintf("const %s = (%s);", ob.Local, ob.Default))
+			// Support `const { a, b } = useSidebar()` when hook returns an identifier (`return context;`).
+			if def.ReturnExpr == "" || !def.LocalDecls[def.ReturnExpr] {
+				return "", false
+			}
+			for _, ob := range call.ObjBindings {
+				epilogue = append(epilogue, fmt.Sprintf("__EXPR__%s__SEP__(%s).%s__DEF__%s", ob.Local, def.ReturnExpr, ob.Key, ob.Default))
+			}
+		} else {
+			for _, ob := range call.ObjBindings {
+				rawExpr, exists := def.ReturnObj[ob.Key]
+				if !exists {
+					if ob.Default != "" {
+						epilogue = append(epilogue, fmt.Sprintf("const %s = (%s);", ob.Local, ob.Default))
+						continue
+					}
+					epilogue = append(epilogue, fmt.Sprintf("const %s = undefined;", ob.Local))
 					continue
 				}
-				epilogue = append(epilogue, fmt.Sprintf("const %s = undefined;", ob.Local))
-				continue
-			}
-			// Direct zero-alias binding if the property maps to a local declaration & no default override.
-			if ob.Default == "" && def.LocalDecls[rawExpr] && !claimedLocals[rawExpr] {
-				renameMap[rawExpr] = ob.Local
-				claimedLocals[rawExpr] = true
-			} else {
-				// Defer expression emission until after renameMap is finalized.
-				epilogue = append(epilogue, fmt.Sprintf("__EXPR__%s__SEP__%s__DEF__%s", ob.Local, rawExpr, ob.Default))
+				// Direct zero-alias binding if the property maps to a local declaration & no default override.
+				if ob.Default == "" && def.LocalDecls[rawExpr] && !claimedLocals[rawExpr] {
+					renameMap[rawExpr] = ob.Local
+					claimedLocals[rawExpr] = true
+				} else {
+					// Defer expression emission until after renameMap is finalized.
+					epilogue = append(epilogue, fmt.Sprintf("__EXPR__%s__SEP__%s__DEF__%s", ob.Local, rawExpr, ob.Default))
+				}
 			}
 		}
 	} else if hasBindings && len(call.Bindings) > 1 {
@@ -197,8 +203,9 @@ func expandCustomHookCall(def *tsshim.CustomHookDef, call tsshim.HookCall, seq i
 		}
 	}
 
-	// 4. Alpha-rename the hook body statements via the official tsgo AST.
-	renamedBody := tsshim.AlphaRenameBlock(def.BodyBeforeReturn, renameMap)
+	// 4. Alpha-rename the hook body statements via the official tsgo AST and wrap
+	// any top-level guard `throw` statements into synchronous IIFEs so IsPureAOTComponent accepts them.
+	renamedBody := tsshim.WrapTopLevelThrows(tsshim.AlphaRenameBlock(def.BodyBeforeReturn, renameMap))
 
 	// 5. Finalize any computed return-value bindings using `useMemo` so they stay reactive in Bitmask AOT.
 	var finalEpilogue []string
@@ -222,6 +229,12 @@ func expandCustomHookCall(def *tsshim.CustomHookDef, call tsshim.HookCall, seq i
 			renExpr := strings.TrimSpace(tsshim.AlphaRenameBlock(rawExpr, renameMap))
 			if defVal != "" {
 				renExpr = fmt.Sprintf("((%s) === undefined ? (%s) : (%s))", renExpr, defVal, renExpr)
+			}
+			// Emit plain derived consts when the expression only accesses a local hook binding;
+			// Tier 1 FindDerivedConsts lowers them reactively, and Compat needs no extra `useMemo` import.
+			if def.ReturnObj == nil {
+				finalEpilogue = append(finalEpilogue, fmt.Sprintf("const %s = (%s);", localName, renExpr))
+				continue
 			}
 			deps := tsshim.CollectExprDeps(renExpr, allLocalSyms, nil)
 			sort.Strings(deps)

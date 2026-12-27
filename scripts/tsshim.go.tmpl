@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/microsoft/TypeScript/tsc/internal/ast"
@@ -1155,7 +1156,7 @@ func extractHookName(callee *Node) string {
 
 func isSupportedHook(name string) bool {
 	switch name {
-	case "useState", "useReducer", "useId", "useContext", "useSyncExternalStore", "useTransition", "useDeferredValue", "useOptimistic", "useActionState", "useFormStatus", "useRef", "useMemo", "useCallback", "useEffect", "useLayoutEffect", "useInsertionEffect", "useEffectEvent", "useImperativeHandle", "useDebugValue":
+	case "useState", "useReducer", "useId", "useContext", "useSyncExternalStore", "useTransition", "useDeferredValue", "useOptimistic", "useActionState", "useFormStatus", "useRef", "useMemo", "useCallback", "useEffect", "useLayoutEffect", "useInsertionEffect", "useEffectEvent", "useImperativeHandle", "useDebugValue", "usePathname", "useSearchParams", "useParams", "useRouter":
 		return true
 	}
 	return false
@@ -2373,6 +2374,10 @@ func IsPureAOTComponent(body string) bool {
 		"useOptimistic":        true,
 		"useActionState":      true,
 		"useFormStatus":       true,
+		"usePathname":         true,
+		"useSearchParams":     true,
+		"useParams":           true,
+		"useRouter":           true,
 	}
 
 	isHookName := func(name string) bool {
@@ -2724,10 +2729,10 @@ func ExtractCustomHookDefs(sf *SourceFile, src string) map[string]*CustomHookDef
 					return
 				}
 			case ast.KindThrowStatement:
-				if !inNested {
-					unsafe = true
-					return
-				}
+				// Allow guard `throw` statements inside custom hooks (e.g. `if (!ctx) throw new Error(...)`);
+				// hooks_inline.go wraps them into synchronous IIFEs via WrapTopLevelThrows so
+				// IsPureAOTComponent accepts them while preserving exact ErrorBoundary semantics.
+				return
 			case KindReturnStatement:
 				if !inNested {
 					retCount++
@@ -2902,6 +2907,61 @@ func ExtractCustomHookDefs(sf *SourceFile, src string) map[string]*CustomHookDef
 	return defs
 }
 
+// WrapTopLevelThrows rewrites top-level `throw <expr>;` statements inside a block into
+// synchronous IIFE calls `(() => { throw <expr>; })();` using the official TypeScript AST
+// so IsPureAOTComponent accepts context-guard throws inside inlined custom hooks while
+// preserving identical synchronous ErrorBoundary behavior.
+func WrapTopLevelThrows(body string) string {
+	if !strings.Contains(body, "throw") {
+		return body
+	}
+	const prefix = "function __ncc_wt__() {\n"
+	wrapped := prefix + body + "\n}"
+	sf := ParseFile("wt.tsx", wrapped)
+	if sf == nil || sf.Statements == nil || len(sf.Statements.Nodes) == 0 {
+		return body
+	}
+	blk := sf.Statements.Nodes[0].AsFunctionDeclaration().Body
+	if blk == nil || blk.Kind != ast.KindBlock || blk.AsBlock().Statements == nil {
+		return body
+	}
+	var edits []TextEdit
+	var walk func(n *Node)
+	walk = func(n *Node) {
+		if n == nil {
+			return
+		}
+		switch n.Kind {
+		case KindFunctionDeclaration, KindFunctionExpression, KindArrowFunction, ast.KindClassDeclaration, ast.KindClassExpression:
+			return
+		case ast.KindThrowStatement:
+			s := trimStart(wrapped, n.Pos())
+			e := n.End()
+			raw := strings.TrimSpace(wrapped[s:e])
+			if !strings.HasSuffix(raw, ";") {
+				raw += ";"
+			}
+			edits = append(edits, TextEdit{
+				Start: s - len(prefix),
+				End:   e - len(prefix),
+				Text:  "(() => { " + raw + " })();",
+			})
+			return
+		}
+		n.ForEachChild(func(ch *Node) bool {
+			walk(ch)
+			return false
+		})
+	}
+	for _, st := range blk.AsBlock().Statements.Nodes {
+		walk(st)
+	}
+	if len(edits) == 0 {
+		return body
+	}
+	return ApplyEdits(body, edits)
+}
+
 // NormalizeEarlyReturns converts trailing sequences of early conditional returns in
 // PascalCase React components (`if (c1) return e1; if (c2) return e2; return e3;`,
 // including `else if` / `else` chains) into a single ternary `return` expression so the
@@ -2981,8 +3041,64 @@ func NormalizeEarlyReturns(filename, src string) (string, bool) {
 			continue
 		}
 
-		// Find the first trailing IfStatement that starts a pure guard-return chain.
+		// Helper: check if a VariableStatement is a pure `const` declaration (simple ident or
+		// object destructuring, no hooks, no return/throw) safe to guard behind preceding returns.
+		isGuardableConst := func(st *Node) bool {
+			if st == nil || st.Kind != ast.KindVariableStatement {
+				return false
+			}
+			vs := st.AsVariableStatement()
+			if vs == nil || vs.DeclarationList == nil {
+				return false
+			}
+			dl := vs.DeclarationList.AsVariableDeclarationList()
+			if dl == nil || dl.Declarations == nil || len(dl.Declarations.Nodes) == 0 {
+				return false
+			}
+			if dl.Flags&ast.NodeFlagsConst == 0 {
+				return false
+			}
+			ok := true
+			for _, d := range dl.Declarations.Nodes {
+				vd := d.AsVariableDeclaration()
+				if vd == nil || vd.Initializer == nil || vd.Name() == nil {
+					return false
+				}
+				nk := vd.Name().Kind
+				if nk != KindIdentifier && nk != ast.KindObjectBindingPattern {
+					return false
+				}
+				ForEachNode(vd.Initializer, func(n *Node) bool {
+					if n == nil || !ok {
+						return false
+					}
+					if n.Kind == KindFunctionDeclaration || n.Kind == KindFunctionExpression || n.Kind == KindArrowFunction {
+						return false
+					}
+					if n.Kind == KindReturnStatement || n.Kind == ast.KindThrowStatement {
+						ok = false
+						return false
+					}
+					if n.Kind == KindCallExpression {
+						callee := UnwrapParens(n.AsCallExpression().Expression)
+						if callee != nil && callee.Kind == KindIdentifier {
+							nm := callee.Text()
+							if nm == "use" || (len(nm) > 3 && strings.HasPrefix(nm, "use") && nm[3] >= 'A' && nm[3] <= 'Z') {
+								ok = false
+								return false
+							}
+						}
+					}
+					return true
+				})
+			}
+			return ok
+		}
+
+		// Find the first trailing IfStatement that starts a guard-return chain, allowing pure
+		// derived `const` declarations between guards and the final `return`.
 		firstGuard := -1
+		guardCount := 0
 		for i := len(stmts) - 1; i >= 0; i-- {
 			st := stmts[i]
 			if i == len(stmts)-1 {
@@ -2997,13 +3113,21 @@ func NormalizeEarlyReturns(filename, src string) (string, bool) {
 				if ifs != nil && ifs.ElseStatement == nil {
 					if _, ok := extractReturnExpr(ifs.ThenStatement, wrapped); ok {
 						firstGuard = i
+						guardCount++
 						continue
 					}
 				}
 			}
+			if isGuardableConst(st) {
+				firstGuard = i
+				continue
+			}
 			break
 		}
-		if firstGuard < 0 || (firstGuard == len(stmts)-1 && stmts[firstGuard].Kind == KindReturnStatement) {
+		for firstGuard >= 0 && firstGuard < len(stmts)-1 && stmts[firstGuard].Kind != ast.KindIfStatement {
+			firstGuard++
+		}
+		if firstGuard < 0 || guardCount == 0 {
 			continue
 		}
 
@@ -3028,25 +3152,85 @@ func NormalizeEarlyReturns(filename, src string) (string, bool) {
 			continue
 		}
 
-		// Build nested ternary right-to-left from stmts[firstGuard..len-1].
+		// Forward pass: emit guarded const declarations for any pure `const` sitting after a guard,
+		// and collect the guard list to form the final nested ternary return.
+		type guardSpec struct {
+			cond     string
+			thenExpr string
+		}
+		var guards []guardSpec
+		var guardedDecls []string
+		var activeConds []string
+		valid := true
+		for i := firstGuard; i < len(stmts)-1; i++ {
+			st := stmts[i]
+			if st.Kind == ast.KindIfStatement {
+				ifs := st.AsIfStatement()
+				cs := trimStart(wrapped, ifs.Expression.Pos())
+				ce := ifs.Expression.End()
+				cond := strings.TrimSpace(wrapped[cs:ce])
+				thenExpr, ok := extractReturnExpr(ifs.ThenStatement, wrapped)
+				if !ok {
+					valid = false
+					break
+				}
+				guards = append(guards, guardSpec{cond: cond, thenExpr: thenExpr})
+				activeConds = append(activeConds, "("+cond+")")
+			} else if st.Kind == ast.KindVariableStatement {
+				guardCond := strings.Join(activeConds, " || ")
+				dl := st.AsVariableStatement().DeclarationList.AsVariableDeclarationList()
+				for _, d := range dl.Declarations.Nodes {
+					vd := d.AsVariableDeclaration()
+					is := trimStart(wrapped, vd.Initializer.Pos())
+					ie := vd.Initializer.End()
+					initSrc := strings.TrimSpace(wrapped[is:ie])
+					if vd.Name().Kind == KindIdentifier {
+						guardedDecls = append(guardedDecls, "const "+vd.Name().Text()+" = ("+guardCond+") ? (undefined as any) : ("+initSrc+");")
+					} else if vd.Name().Kind == ast.KindObjectBindingPattern {
+						obp := vd.Name().AsBindingPattern()
+						tmpVar := "__nn_gd_" + strconv.Itoa(len(guardedDecls))
+						guardedDecls = append(guardedDecls, "const "+tmpVar+" = ("+guardCond+") ? ({} as any) : ("+initSrc+");")
+						if obp != nil && obp.Elements != nil {
+							for _, el := range obp.Elements.Nodes {
+								be := el.AsBindingElement()
+								if be == nil || be.Name() == nil || be.Name().Kind != KindIdentifier || be.DotDotDotToken != nil {
+									valid = false
+									break
+								}
+								local := be.Name().Text()
+								key := local
+								if be.PropertyName != nil {
+									key = strings.TrimSpace(wrapped[trimStart(wrapped, be.PropertyName.Pos()):be.PropertyName.End()])
+								}
+								propAcc := tmpVar + "." + key
+								if be.Initializer != nil {
+									ds := trimStart(wrapped, be.Initializer.Pos())
+									de := be.Initializer.End()
+									defExpr := strings.TrimSpace(wrapped[ds:de])
+									guardedDecls = append(guardedDecls, "const "+local+" = ("+guardCond+") ? (undefined as any) : (("+propAcc+") === undefined ? ("+defExpr+") : ("+propAcc+"));")
+								} else {
+									guardedDecls = append(guardedDecls, "const "+local+" = ("+guardCond+") ? (undefined as any) : ("+propAcc+");")
+								}
+							}
+						}
+					}
+				}
+				if !valid {
+					break
+				}
+			}
+		}
+		if !valid || len(guards) == 0 {
+			continue
+		}
+
+		// Build nested ternary right-to-left from collected guards + final return.
 		combined, ok := extractReturnExpr(stmts[len(stmts)-1], wrapped)
 		if !ok {
 			continue
 		}
-		for i := len(stmts) - 2; i >= firstGuard; i-- {
-			ifs := stmts[i].AsIfStatement()
-			cs := trimStart(wrapped, ifs.Expression.Pos())
-			ce := ifs.Expression.End()
-			cond := strings.TrimSpace(wrapped[cs:ce])
-			thenExpr, ok := extractReturnExpr(ifs.ThenStatement, wrapped)
-			if !ok {
-				combined = ""
-				break
-			}
-			combined = "((" + cond + ") ? (" + thenExpr + ") : (" + combined + "))"
-		}
-		if combined == "" {
-			continue
+		for i := len(guards) - 1; i >= 0; i-- {
+			combined = "((" + guards[i].cond + ") ? (" + guards[i].thenExpr + ") : (" + combined + "))"
 		}
 
 		sStart := trimStart(wrapped, stmts[firstGuard].Pos()) - len(prefix)
@@ -3054,10 +3238,18 @@ func NormalizeEarlyReturns(filename, src string) (string, bool) {
 		if sStart < 0 || sEnd > len(body) || sStart >= sEnd {
 			continue
 		}
+		var rep strings.Builder
+		for _, decl := range guardedDecls {
+			rep.WriteString(decl)
+			rep.WriteByte('\n')
+		}
+		rep.WriteString("return ")
+		rep.WriteString(combined)
+		rep.WriteByte(';')
 		edits = append(edits, TextEdit{
 			Start: bodyOff + sStart,
 			End:   bodyOff + sEnd,
-			Text:  "return " + combined + ";",
+			Text:  rep.String(),
 		})
 	}
 

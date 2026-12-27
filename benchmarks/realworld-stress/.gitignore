@@ -1,0 +1,6 @@
+node_modules/
+dist/
+dist-compiled/
+.out-old-nat/
+.out-new-nat/
+.vercel/

@@ -1,16 +1,60 @@
 // Native Next — Minimal Next.js 16 App Router Shims
 import { signal, effect, on, attr, prop, template, toNodes, hydrateIslands, hydrateStaticIslands, ensureStreamRegistry } from "@native-next/runtime";
 
-const [pathname, setPathname] = signal(
+const [pathname, setPathnameRaw] = signal(
   typeof window !== "undefined" ? window.location.pathname : "/"
 );
-const [search, setSearch] = signal(
+const [search, setSearchRaw] = signal(
   typeof window !== "undefined" ? window.location.search : ""
 );
-const [params, setParams] = signal({});
+const [params, setParamsRaw] = signal({});
 const [refreshTick, setRefreshTick] = signal(0);
 let _isSoftNav = false;
 let _prefetchHandler = null;
+
+// External-store subscriptions so Tier 1 Pure Bitmask AOT components calling
+// usePathname / useSearchParams / useParams subscribe directly via $ses.
+const _pathSubs = new Set();
+const _searchSubs = new Set();
+const _paramSubs = new Set();
+let _cachedSearchStr = null;
+let _cachedSearchParams = null;
+
+function setPathname(v) {
+  setPathnameRaw(v);
+  for (const cb of _pathSubs) cb();
+}
+function setSearch(v) {
+  setSearchRaw(v);
+  for (const cb of _searchSubs) cb();
+}
+function setParams(v) {
+  setParamsRaw(v);
+  for (const cb of _paramSubs) cb();
+}
+
+export function __nnSubPathname(cb) { _pathSubs.add(cb); return () => _pathSubs.delete(cb); }
+export function __nnGetPathname() { return pathname(); }
+export function __nnSubSearch(cb) { _searchSubs.add(cb); return () => _searchSubs.delete(cb); }
+export function __nnGetSearchParams() {
+  const s = search();
+  if (_cachedSearchStr !== s || !_cachedSearchParams) {
+    _cachedSearchStr = s;
+    _cachedSearchParams = new URLSearchParams(s);
+  }
+  return _cachedSearchParams;
+}
+export function __nnSubParams(cb) { _paramSubs.add(cb); return () => _paramSubs.delete(cb); }
+export function __nnGetParams() { return params(); }
+
+export const __nnRouter = {
+  push: (href) => navigate(href, { replace: false }),
+  replace: (href) => navigate(href, { replace: true }),
+  back: () => window.history.back(),
+  forward: () => window.history.forward(),
+  refresh: () => setRefreshTick((n) => n + 1),
+  prefetch: (href) => { if (_prefetchHandler && href) _prefetchHandler(href); },
+};
 
 if (typeof window !== "undefined") {
   window.addEventListener("popstate", () => {
@@ -67,14 +111,7 @@ export function useServerInsertedHTML(cb) {
 }
 
 export function useRouter() {
-  return {
-    push: (href) => navigate(href, { replace: false }),
-    replace: (href) => navigate(href, { replace: true }),
-    back: () => window.history.back(),
-    forward: () => window.history.forward(),
-    refresh: () => setRefreshTick((n) => n + 1),
-    prefetch: (href) => { if (_prefetchHandler && href) _prefetchHandler(href); },
-  };
+  return __nnRouter;
 }
 
 const _linkTmpl = template("<a></a>");

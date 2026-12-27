@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-27T04:56:52.204Z",
+  "generatedAt": "2026-12-27T05:44:42.872Z",
   "runs": 3,
   "parity": "8/8",
   "bundles": {
@@ -15,86 +15,86 @@
     },
     "nat": {
       "files": 5,
-      "rawKB": 112.65,
-      "gzipKB": 33.59
+      "rawKB": 114.2,
+      "gzipKB": 34.04
     }
   },
   "classic": {
     "phases": [
       {
         "name": "0. Initial Mount (~420 components)",
-        "scriptMs": 6.02,
-        "layoutMs": 5.86,
-        "wallMs": 123.3,
+        "scriptMs": 7.51,
+        "layoutMs": 6.47,
+        "wallMs": 124.3,
         "heapMB": 1.9,
         "check": "tick=0|ext=0|rev=0|rows=180|agg=46250|acc=cobalt|den=1|probe=0|styles=1|tickers=120|rows=180"
       },
       {
         "name": "1. Store + Telemetry Storm (500x)",
-        "scriptMs": 146.77,
+        "scriptMs": 189.01,
         "layoutMs": 0.24,
-        "wallMs": 217.9,
-        "heapMB": 3.38,
+        "wallMs": 254.4,
+        "heapMB": 3.43,
         "check": "tick=500|ext=500|rev=0|rows=180|agg=46250|acc=cobalt|den=1|probe=0|t0=500:103|t119=500:460"
       },
       {
         "name": "2. Grid/Reducer/Imperative (150x)",
-        "scriptMs": 47.91,
-        "layoutMs": 0.69,
-        "wallMs": 110.2,
-        "heapMB": 8.01,
+        "scriptMs": 66.59,
+        "layoutMs": 0.99,
+        "wallMs": 128.5,
+        "heapMB": 7.89,
         "check": "tick=500|ext=500|rev=150|rows=180|agg=185000|acc=cobalt|den=1|probe=1068|domRows=180"
       },
       {
         "name": "3. Context + Insertion Cascade (150x)",
-        "scriptMs": 36.83,
-        "layoutMs": 0.23,
-        "wallMs": 108.4,
+        "scriptMs": 42.81,
+        "layoutMs": 0.3,
+        "wallMs": 107.4,
         "heapMB": 3.01,
         "check": "tick=500|ext=500|rev=150|rows=180|agg=185000|acc=cobalt|den=1|probe=1068|styles=1|o=c1|i=c1|ev=51"
       },
       {
         "name": "4. Deferred + Transition + Optimistic",
-        "scriptMs": 13.91,
-        "layoutMs": 0.31,
-        "wallMs": 232.8,
-        "heapMB": 7.67,
+        "scriptMs": 17.65,
+        "layoutMs": 0.47,
+        "wallMs": 235.8,
+        "heapMB": 7.68,
         "check": "q=delta|matches=45|val=v1-opt|pending=true|val=v1-done|pending=false|val=v2-temp|pending=true|val=v1-done|pending=false"
       },
       {
         "name": "5. Form Actions + use(Ctx|Promise)",
-        "scriptMs": 6.06,
-        "layoutMs": 0.98,
-        "wallMs": 634.1,
-        "heapMB": 8.38,
+        "scriptMs": 7.79,
+        "layoutMs": 1.23,
+        "wallMs": 637.9,
+        "heapMB": 8.39,
         "check": "state=S0|pending=true|formPending=true|state=S0>F1>Q1>Q2|pending=false|formPending=false|feat-active|prom-resolved|caught:prom-fail"
       },
       {
         "name": "5B. R19.2 Activity/Hooks/EarlyRet/DOM",
-        "scriptMs": 3.38,
-        "layoutMs": 0.82,
-        "wallMs": 115.5,
-        "heapMB": 8.56,
+        "scriptMs": 4.03,
+        "layoutMs": 1.17,
+        "wallMs": 113.8,
+        "heapMB": 8.57,
         "check": "flag=true|n=9|full:1|none|inline-block|act=1:kept|s=1|ov:x1:|r0|1|0|1|ce:pro:p:ok|pure#1"
       },
       {
         "name": "6. Full Unmount & Cleanup Audit",
-        "scriptMs": 0.58,
-        "layoutMs": 0.08,
-        "wallMs": 102.6,
-        "heapMB": 8.65,
+        "scriptMs": 0.95,
+        "layoutMs": 0.11,
+        "wallMs": 101.6,
+        "heapMB": 8.61,
         "check": "stylesLeft=0|ins=sym|lay=sym|eff=sym|ref=sym|store=sym"
       }
     ],
-    "totalScriptMs": 260.62,
-    "totalLayoutMs": 9.39,
+    "totalScriptMs": 338.77,
+    "totalLayoutMs": 11.09,
     "memory": {
       "baselineMB": 0.95,
-      "mountedMB": 1.78,
-      "mountDeltaMB": 0.83,
-      "peakMB": 8.65,
-      "postUnmountMB": 2.27,
-      "leakDeltaMB": 1.32,
+      "mountedMB": 1.77,
+      "mountDeltaMB": 0.82,
+      "peakMB": 8.66,
+      "postUnmountMB": 2.26,
+      "leakDeltaMB": 1.31,
       "mountedNodes": 939,
       "postUnmountNodes": 27
     }
@@ -103,76 +103,76 @@
     "phases": [
       {
         "name": "0. Initial Mount (~420 components)",
-        "scriptMs": 6.4,
-        "layoutMs": 5.78,
-        "wallMs": 123.8,
+        "scriptMs": 8.22,
+        "layoutMs": 6.62,
+        "wallMs": 123.5,
         "heapMB": 1.94,
         "check": "tick=0|ext=0|rev=0|rows=180|agg=46250|acc=cobalt|den=1|probe=0|styles=1|tickers=120|rows=180"
       },
       {
         "name": "1. Store + Telemetry Storm (500x)",
-        "scriptMs": 56.66,
-        "layoutMs": 0.19,
-        "wallMs": 120,
-        "heapMB": 5.09,
+        "scriptMs": 80.92,
+        "layoutMs": 0.21,
+        "wallMs": 145.3,
+        "heapMB": 2.99,
         "check": "tick=500|ext=500|rev=0|rows=180|agg=46250|acc=cobalt|den=1|probe=0|t0=500:103|t119=500:460"
       },
       {
         "name": "2. Grid/Reducer/Imperative (150x)",
-        "scriptMs": 37.88,
-        "layoutMs": 0.93,
-        "wallMs": 111.8,
-        "heapMB": 4.38,
+        "scriptMs": 53.2,
+        "layoutMs": 1.02,
+        "wallMs": 114.8,
+        "heapMB": 4.41,
         "check": "tick=500|ext=500|rev=150|rows=180|agg=185000|acc=cobalt|den=1|probe=1068|domRows=180"
       },
       {
         "name": "3. Context + Insertion Cascade (150x)",
-        "scriptMs": 12.15,
-        "layoutMs": 0.2,
-        "wallMs": 74.9,
-        "heapMB": 10,
+        "scriptMs": 16.96,
+        "layoutMs": 0.32,
+        "wallMs": 79.6,
+        "heapMB": 6.35,
         "check": "tick=500|ext=500|rev=150|rows=180|agg=185000|acc=cobalt|den=1|probe=1068|styles=1|o=c1|i=c1|ev=51"
       },
       {
         "name": "4. Deferred + Transition + Optimistic",
-        "scriptMs": 2.37,
-        "layoutMs": 0.3,
-        "wallMs": 230.4,
-        "heapMB": 10.35,
+        "scriptMs": 3.38,
+        "layoutMs": 0.45,
+        "wallMs": 228.9,
+        "heapMB": 6.71,
         "check": "q=delta|matches=45|val=v1-opt|pending=true|val=v1-done|pending=false|val=v2-temp|pending=true|val=v1-done|pending=false"
       },
       {
         "name": "5. Form Actions + use(Ctx|Promise)",
-        "scriptMs": 4.88,
-        "layoutMs": 0.89,
-        "wallMs": 637.3,
-        "heapMB": 10.65,
+        "scriptMs": 6.1,
+        "layoutMs": 1.23,
+        "wallMs": 633.4,
+        "heapMB": 7,
         "check": "state=S0|pending=true|formPending=true|state=S0>F1>Q1>Q2|pending=false|formPending=false|feat-active|prom-resolved|caught:prom-fail"
       },
       {
         "name": "5B. R19.2 Activity/Hooks/EarlyRet/DOM",
-        "scriptMs": 2.56,
-        "layoutMs": 0.71,
-        "wallMs": 113.2,
-        "heapMB": 10.81,
+        "scriptMs": 3.88,
+        "layoutMs": 1.04,
+        "wallMs": 123.3,
+        "heapMB": 7.16,
         "check": "flag=true|n=9|full:1|none|inline-block|act=1:kept|s=1|ov:x1:|r0|1|0|1|ce:pro:p:ok|pure#1"
       },
       {
         "name": "6. Full Unmount & Cleanup Audit",
-        "scriptMs": 0.61,
-        "layoutMs": 0.1,
-        "wallMs": 101,
-        "heapMB": 10.89,
+        "scriptMs": 0.87,
+        "layoutMs": 0.13,
+        "wallMs": 105.8,
+        "heapMB": 7.25,
         "check": "stylesLeft=0|ins=sym|lay=sym|eff=sym|ref=sym|store=sym"
       }
     ],
-    "totalScriptMs": 123.4,
-    "totalLayoutMs": 9.11,
+    "totalScriptMs": 173.52,
+    "totalLayoutMs": 10.54,
     "memory": {
       "baselineMB": 0.96,
       "mountedMB": 1.83,
       "mountDeltaMB": 0.87,
-      "peakMB": 10.89,
+      "peakMB": 7.25,
       "postUnmountMB": 2.09,
       "leakDeltaMB": 1.13,
       "mountedNodes": 939,
@@ -183,78 +183,78 @@
     "phases": [
       {
         "name": "0. Initial Mount (~420 components)",
-        "scriptMs": 5.67,
-        "layoutMs": 5.78,
-        "wallMs": 123.3,
+        "scriptMs": 6.22,
+        "layoutMs": 6.3,
+        "wallMs": 124.1,
         "heapMB": 1.48,
         "check": "tick=0|ext=0|rev=0|rows=180|agg=46250|acc=cobalt|den=1|probe=0|styles=1|tickers=120|rows=180"
       },
       {
         "name": "1. Store + Telemetry Storm (500x)",
-        "scriptMs": 18.42,
-        "layoutMs": 0.29,
-        "wallMs": 92,
+        "scriptMs": 21.27,
+        "layoutMs": 0.32,
+        "wallMs": 91.8,
         "heapMB": 1.38,
         "check": "tick=500|ext=500|rev=0|rows=180|agg=46250|acc=cobalt|den=1|probe=0|t0=500:103|t119=500:460"
       },
       {
         "name": "2. Grid/Reducer/Imperative (150x)",
-        "scriptMs": 25.53,
-        "layoutMs": 1.18,
-        "wallMs": 92.8,
+        "scriptMs": 32.28,
+        "layoutMs": 1.46,
+        "wallMs": 106.6,
         "heapMB": 1.54,
         "check": "tick=500|ext=500|rev=150|rows=180|agg=185000|acc=cobalt|den=1|probe=1068|domRows=180"
       },
       {
         "name": "3. Context + Insertion Cascade (150x)",
-        "scriptMs": 5.1,
-        "layoutMs": 0.23,
-        "wallMs": 77,
+        "scriptMs": 6.04,
+        "layoutMs": 0.25,
+        "wallMs": 68.4,
         "heapMB": 2.33,
         "check": "tick=500|ext=500|rev=150|rows=180|agg=185000|acc=cobalt|den=1|probe=1068|styles=1|o=c1|i=c1|ev=51"
       },
       {
         "name": "4. Deferred + Transition + Optimistic",
-        "scriptMs": 0.85,
-        "layoutMs": 0.31,
-        "wallMs": 231.3,
+        "scriptMs": 1.2,
+        "layoutMs": 0.51,
+        "wallMs": 223.9,
         "heapMB": 2.43,
         "check": "q=delta|matches=45|val=v1-opt|pending=true|val=v1-done|pending=false|val=v2-temp|pending=true|val=v1-done|pending=false"
       },
       {
         "name": "5. Form Actions + use(Ctx|Promise)",
-        "scriptMs": 1.77,
-        "layoutMs": 0.95,
-        "wallMs": 639.2,
+        "scriptMs": 2.45,
+        "layoutMs": 1.31,
+        "wallMs": 640.2,
         "heapMB": 2.53,
         "check": "state=S0|pending=true|formPending=true|state=S0>F1>Q1>Q2|pending=false|formPending=false|feat-active|prom-resolved|caught:prom-fail"
       },
       {
         "name": "5B. R19.2 Activity/Hooks/EarlyRet/DOM",
-        "scriptMs": 1.18,
-        "layoutMs": 0.64,
+        "scriptMs": 1.7,
+        "layoutMs": 0.99,
         "wallMs": 123,
         "heapMB": 2.6,
         "check": "flag=true|n=9|full:1|none|inline-block|act=1:kept|s=1|ov:x1:|r0|1|0|1|ce:pro:p:ok|pure#1"
       },
       {
         "name": "6. Full Unmount & Cleanup Audit",
-        "scriptMs": 0.69,
-        "layoutMs": 0.09,
-        "wallMs": 107.1,
+        "scriptMs": 0.94,
+        "layoutMs": 0.12,
+        "wallMs": 106.5,
         "heapMB": 2.64,
         "check": "stylesLeft=0|ins=sym|lay=sym|eff=sym|ref=sym|store=sym"
       }
     ],
-    "totalScriptMs": 59.4,
-    "totalLayoutMs": 9.35,
+    "totalScriptMs": 72.11,
+    "totalLayoutMs": 11.19,
     "memory": {
       "baselineMB": 0.6,
       "mountedMB": 1.3,
       "mountDeltaMB": 0.7,
       "peakMB": 2.64,
-      "postUnmountMB": 1.18,
-      "leakDeltaMB": 0.58,
+      "postUnmountMB": 1.19,
+      "leakDeltaMB": 0.59,
       "mountedNodes": 951,
       "postUnmountNodes": 27
     }

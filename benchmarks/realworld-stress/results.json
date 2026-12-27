@@ -1,0 +1,219 @@
+{
+  "generatedAt": "2026-12-27T06:00:12.770Z",
+  "R": {
+    "classic": {
+      "phases": [
+        {
+          "name": "0. Cold Mount (Mixed App)",
+          "scriptMs": 12.02,
+          "layoutMs": 14.35,
+          "check": "rows=150|cards=30|badges=30|rows=150|rev=80175|sort=asc|flt=0"
+        },
+        {
+          "name": "1. Table (Edit/Swap/Rotate/Sort)",
+          "scriptMs": 59.54,
+          "layoutMs": 17.52,
+          "check": "rows=50|rev=27785|sort=desc|flt=1|first=109|last=112"
+        },
+        {
+          "name": "2. Form + Early Returns (220x)",
+          "scriptMs": 6.31,
+          "layoutMs": 0.55,
+          "check": "Q4 Forecast|$82,000|rev=160|enterprise"
+        },
+        {
+          "name": "3. Mixed Cards + Stateful Holes",
+          "scriptMs": 46.72,
+          "layoutMs": 4.52,
+          "check": "ct=120|am=1|cm=prod|b=review#2,active#1,active#3|alerts=45"
+        },
+        {
+          "name": "4. Deferred Search + Pings (70x)",
+          "scriptMs": 5.5,
+          "layoutMs": 0.64,
+          "check": "q=gamma|m=40|p=10|lis=40"
+        },
+        {
+          "name": "5. Full Unmount & Cleanup",
+          "scriptMs": 2.44,
+          "layoutMs": 0.08,
+          "check": "left=0|badge=sym|alert=sym"
+        }
+      ],
+      "totalScriptMs": 135.7,
+      "totalLayoutMs": 37.41,
+      "peakMB": 4.72,
+      "mountedHeap": 1.76,
+      "postHeap": 1.82,
+      "mountedNodes": 3104,
+      "postNodes": 23,
+      "baseNodes": 23
+    },
+    "compiler": {
+      "phases": [
+        {
+          "name": "0. Cold Mount (Mixed App)",
+          "scriptMs": 12.27,
+          "layoutMs": 14.59,
+          "check": "rows=150|cards=30|badges=30|rows=150|rev=80175|sort=asc|flt=0"
+        },
+        {
+          "name": "1. Table (Edit/Swap/Rotate/Sort)",
+          "scriptMs": 57.14,
+          "layoutMs": 16.74,
+          "check": "rows=50|rev=27785|sort=desc|flt=1|first=109|last=112"
+        },
+        {
+          "name": "2. Form + Early Returns (220x)",
+          "scriptMs": 6.13,
+          "layoutMs": 0.8,
+          "check": "Q4 Forecast|$82,000|rev=160|enterprise"
+        },
+        {
+          "name": "3. Mixed Cards + Stateful Holes",
+          "scriptMs": 25.84,
+          "layoutMs": 3.78,
+          "check": "ct=120|am=1|cm=prod|b=review#2,active#1,active#3|alerts=45"
+        },
+        {
+          "name": "4. Deferred Search + Pings (70x)",
+          "scriptMs": 3.06,
+          "layoutMs": 0.57,
+          "check": "q=gamma|m=40|p=10|lis=40"
+        },
+        {
+          "name": "5. Full Unmount & Cleanup",
+          "scriptMs": 2.82,
+          "layoutMs": 0.09,
+          "check": "left=0|badge=sym|alert=sym"
+        }
+      ],
+      "totalScriptMs": 110.39,
+      "totalLayoutMs": 36.98,
+      "peakMB": 4.96,
+      "mountedHeap": 1.8,
+      "postHeap": 1.83,
+      "mountedNodes": 3104,
+      "postNodes": 23,
+      "baseNodes": 23
+    },
+    "oldNat": {
+      "phases": [
+        {
+          "name": "0. Cold Mount (Mixed App)",
+          "scriptMs": 10.66,
+          "layoutMs": 14.63,
+          "check": "rows=150|cards=30|badges=30|rows=150|rev=80175|sort=asc|flt=0"
+        },
+        {
+          "name": "1. Table (Edit/Swap/Rotate/Sort)",
+          "scriptMs": 375.32,
+          "layoutMs": 20.19,
+          "check": "rows=50|rev=27785|sort=desc|flt=1|first=109|last=112"
+        },
+        {
+          "name": "2. Form + Early Returns (220x)",
+          "scriptMs": 9.56,
+          "layoutMs": 0.81,
+          "check": "Q4 Forecast|$82,000|rev=160|enterprise"
+        },
+        {
+          "name": "3. Mixed Cards + Stateful Holes",
+          "scriptMs": 3.29,
+          "layoutMs": 1.14,
+          "check": "ct=120|am=1|cm=prod|b=review#2,active#1,active#3|alerts=45"
+        },
+        {
+          "name": "4. Deferred Search + Pings (70x)",
+          "scriptMs": 0.53,
+          "layoutMs": 0.45,
+          "check": "q=gamma|m=40|p=10|lis=40"
+        },
+        {
+          "name": "5. Full Unmount & Cleanup",
+          "scriptMs": 0.81,
+          "layoutMs": 0.09,
+          "check": "left=0|badge=sym|alert=sym"
+        }
+      ],
+      "totalScriptMs": 399.47,
+      "totalLayoutMs": 37.51,
+      "peakMB": 5.42,
+      "mountedHeap": 1.04,
+      "postHeap": 1.05,
+      "mountedNodes": 3243,
+      "postNodes": 86,
+      "baseNodes": 25
+    },
+    "newNat": {
+      "phases": [
+        {
+          "name": "0. Cold Mount (Mixed App)",
+          "scriptMs": 10.49,
+          "layoutMs": 14.16,
+          "check": "rows=150|cards=30|badges=30|rows=150|rev=80175|sort=asc|flt=0"
+        },
+        {
+          "name": "1. Table (Edit/Swap/Rotate/Sort)",
+          "scriptMs": 13.86,
+          "layoutMs": 4.74,
+          "check": "rows=50|rev=27785|sort=desc|flt=1|first=109|last=112"
+        },
+        {
+          "name": "2. Form + Early Returns (220x)",
+          "scriptMs": 4.01,
+          "layoutMs": 0.74,
+          "check": "Q4 Forecast|$82,000|rev=160|enterprise"
+        },
+        {
+          "name": "3. Mixed Cards + Stateful Holes",
+          "scriptMs": 3.74,
+          "layoutMs": 1.4,
+          "check": "ct=120|am=1|cm=prod|b=review#2,active#1,active#3|alerts=45"
+        },
+        {
+          "name": "4. Deferred Search + Pings (70x)",
+          "scriptMs": 0.64,
+          "layoutMs": 0.43,
+          "check": "q=gamma|m=40|p=10|lis=40"
+        },
+        {
+          "name": "5. Full Unmount & Cleanup",
+          "scriptMs": 0.99,
+          "layoutMs": 0.09,
+          "check": "left=0|badge=sym|alert=sym"
+        }
+      ],
+      "totalScriptMs": 33.71,
+      "totalLayoutMs": 21.46,
+      "peakMB": 2.06,
+      "mountedHeap": 1.09,
+      "postHeap": 1.1,
+      "mountedNodes": 3032,
+      "postNodes": 21,
+      "baseNodes": 21
+    }
+  },
+  "bundles": {
+    "classic": {
+      "files": 1,
+      "rawKB": 226.1,
+      "gzipKB": 70.28
+    },
+    "compiler": {
+      "files": 1,
+      "rawKB": 233.01,
+      "gzipKB": 72.76
+    },
+    "oldNat": {
+      "files": 5,
+      "rawKB": 68.27,
+      "gzipKB": 22.07
+    },
+    "newNat": {
+      "files": 6,
+      "rawKB": 75.28,
+      "gzipKB": 25.35
+    }
+  }
+}
