@@ -20,67 +20,67 @@ interface GauntletPhase {
 const GAUNTLET_PHASES: GauntletPhase[] = [
   {
     phase: "0. Initial Mount (~420 components)",
-    classic: "8.16 ms",
-    compiler: "8.50 ms",
-    nat: "6.82 ms",
-    vsClassic: "1.20×",
-    vsCompiler: "1.25×",
+    classic: "6.13 ms",
+    compiler: "6.51 ms",
+    nat: "5.63 ms",
+    vsClassic: "1.09×",
+    vsCompiler: "1.16×",
   },
   {
     phase: "1. Store + Telemetry Storm (500×)",
-    classic: "193.54 ms",
-    compiler: "82.21 ms",
-    nat: "22.10 ms",
-    vsClassic: "8.76×",
-    vsCompiler: "3.72×",
+    classic: "153.10 ms",
+    compiler: "58.91 ms",
+    nat: "18.77 ms",
+    vsClassic: "8.16×",
+    vsCompiler: "3.14×",
   },
   {
     phase: "2. Grid / Reducer / Imperative (150×)",
-    classic: "67.62 ms",
-    compiler: "54.10 ms",
-    nat: "33.56 ms",
-    vsClassic: "2.01×",
-    vsCompiler: "1.61×",
+    classic: "49.27 ms",
+    compiler: "38.84 ms",
+    nat: "25.90 ms",
+    vsClassic: "1.90×",
+    vsCompiler: "1.50×",
   },
   {
     phase: "3. Context + Insertion Cascade (150×)",
-    classic: "43.36 ms",
-    compiler: "17.51 ms",
-    nat: "6.04 ms",
-    vsClassic: "7.18×",
-    vsCompiler: "2.90×",
+    classic: "37.87 ms",
+    compiler: "12.38 ms",
+    nat: "4.89 ms",
+    vsClassic: "7.74×",
+    vsCompiler: "2.53×",
   },
   {
     phase: "4. Deferred + Transition + Optimistic (60×)",
-    classic: "18.37 ms",
-    compiler: "3.63 ms",
-    nat: "1.17 ms",
-    vsClassic: "15.70×",
-    vsCompiler: "3.10×",
+    classic: "14.82 ms",
+    compiler: "2.80 ms",
+    nat: "0.87 ms",
+    vsClassic: "17.03×",
+    vsCompiler: "3.22×",
   },
   {
     phase: "5. Form Actions + use(Ctx | Promise)",
-    classic: "8.08 ms",
-    compiler: "6.76 ms",
-    nat: "2.37 ms",
-    vsClassic: "3.41×",
-    vsCompiler: "2.85×",
+    classic: "5.95 ms",
+    compiler: "4.71 ms",
+    nat: "1.84 ms",
+    vsClassic: "3.23×",
+    vsCompiler: "2.56×",
   },
   {
     phase: "5B. R19.2 Activity / Hooks / EarlyRet / DOM",
-    classic: "4.41 ms",
-    compiler: "4.15 ms",
-    nat: "1.78 ms",
-    vsClassic: "2.48×",
-    vsCompiler: "2.33×",
+    classic: "3.12 ms",
+    compiler: "2.61 ms",
+    nat: "1.22 ms",
+    vsClassic: "2.56×",
+    vsCompiler: "2.14×",
   },
   {
     phase: "6. Full Unmount & Cleanup Audit",
-    classic: "1.08 ms",
-    compiler: "0.92 ms",
-    nat: "0.99 ms",
-    vsClassic: "1.09×",
-    vsCompiler: "0.93×",
+    classic: "0.58 ms",
+    compiler: "0.60 ms",
+    nat: "0.71 ms",
+    vsClassic: "0.82×",
+    vsCompiler: "0.85×",
     worse: true,
   },
 ];
@@ -94,12 +94,38 @@ interface GauntletMemRow {
 }
 
 const GAUNTLET_MEMORY: GauntletMemRow[] = [
-  { metric: "Baseline Heap (pre-mount, forced GC)", classic: "0.95 MB", compiler: "0.96 MB", nat: "0.59 MB", vsCompiler: "1.63× lower" },
-  { metric: "Mounted Retained Heap (forced GC)", classic: "1.77 MB", compiler: "1.83 MB", nat: "1.30 MB", vsCompiler: "1.41× lower" },
-  { metric: "Peak Working Heap (under stress)", classic: "8.65 MB", compiler: "7.31 MB", nat: "2.60 MB", vsCompiler: "2.81× lower" },
-  { metric: "Post-Unmount Retained Heap (forced GC)", classic: "2.26 MB", compiler: "2.09 MB", nat: "1.16 MB", vsCompiler: "1.80× lower" },
-  { metric: "Post-Unmount Leak Delta (vs baseline)", classic: "+1.31 MB", compiler: "+1.13 MB", nat: "+0.57 MB", vsCompiler: "1.98× lower" },
-  { metric: "Client JS Bundle (raw / gzip)", classic: "230.70 / 71.86 KB", compiler: "238.83 / 74.88 KB", nat: "110.90 / 32.87 KB", vsCompiler: "-56.1% gz" },
+  { metric: "Baseline Heap (pre-mount, forced GC)", classic: "0.95 MB", compiler: "0.96 MB", nat: "0.60 MB", vsCompiler: "1.60× lower" },
+  { metric: "Mounted Retained Heap (forced GC)", classic: "1.78 MB", compiler: "1.83 MB", nat: "1.30 MB", vsCompiler: "1.41× lower" },
+  { metric: "Peak Working Heap (under stress)", classic: "8.66 MB", compiler: "10.79 MB", nat: "2.64 MB", vsCompiler: "4.09× lower" },
+  { metric: "Post-Unmount Retained Heap (forced GC)", classic: "2.26 MB", compiler: "2.09 MB", nat: "1.18 MB", vsCompiler: "1.77× lower" },
+  { metric: "Post-Unmount Leak Delta (vs baseline)", classic: "+1.31 MB", compiler: "+1.13 MB", nat: "+0.58 MB", vsCompiler: "1.95× lower" },
+  { metric: "Client JS Bundle (raw / gzip)", classic: "230.70 / 71.86 KB", compiler: "238.83 / 74.88 KB", nat: "120.18 / 35.76 KB", vsCompiler: "-52.2% gz" },
+];
+
+interface RealWorldPhase {
+  phase: string;
+  classic: string;
+  compiler: string;
+  oldNat: string;
+  newNat: string;
+  vsClassic: string;
+  vsOld: string;
+}
+
+const REALWORLD_PHASES: RealWorldPhase[] = [
+  { phase: "0. Cold Mount (Mixed App)", classic: "10.30 ms", compiler: "10.98 ms", oldNat: "9.34 ms", newNat: "9.03 ms", vsClassic: "1.14×", vsOld: "1.03×" },
+  { phase: "1. Table (Edit / Swap / Rotate / Sort)", classic: "51.94 ms", compiler: "51.00 ms", oldNat: "331.83 ms", newNat: "11.98 ms", vsClassic: "4.34×", vsOld: "27.70×" },
+  { phase: "2. Form + Early Returns (220×)", classic: "5.05 ms", compiler: "5.04 ms", oldNat: "8.06 ms", newNat: "3.77 ms", vsClassic: "1.34×", vsOld: "2.14×" },
+  { phase: "3. Mixed Cards + Stateful Holes", classic: "40.06 ms", compiler: "23.50 ms", oldNat: "3.05 ms", newNat: "3.32 ms", vsClassic: "12.07×", vsOld: "0.92×" },
+  { phase: "4. Deferred Search + Pings (70×)", classic: "4.74 ms", compiler: "2.79 ms", oldNat: "0.46 ms", newNat: "0.63 ms", vsClassic: "7.52×", vsOld: "0.73×" },
+  { phase: "5. Full Unmount & Cleanup", classic: "2.40 ms", compiler: "2.60 ms", oldNat: "0.74 ms", newNat: "0.85 ms", vsClassic: "2.82×", vsOld: "0.87×" },
+];
+
+const REALWORLD_MEMORY = [
+  { metric: "TOTAL Layout + RecalcStyle", classic: "32.70 ms", compiler: "32.54 ms", oldNat: "32.29 ms", newNat: "20.36 ms", note: "1.61× faster" },
+  { metric: "Peak Working Heap", classic: "4.62 MB", compiler: "4.94 MB", oldNat: "5.42 MB", newNat: "2.11 MB", note: "2.34× lower vs RC" },
+  { metric: "Blink DOM Leak (Post − Base)", classic: "0", compiler: "0", oldNat: "+61", newNat: "0", note: "Zero leaks" },
+  { metric: "Client JS (raw / gzip)", classic: "226.1 / 70.3 KB", compiler: "233.0 / 72.8 KB", oldNat: "68.3 / 22.1 KB", newNat: "77.8 / 25.9 KB", note: "-64.4% gz vs RC" },
 ];
 
 interface BuildRow {
@@ -126,12 +152,12 @@ const BUILD_ROWS: BuildRow[] = [
     stack: "Next 16.5.3 · React 19.3.1",
     files: 358,
     nextBuild: "56.52s",
-    nccBuild: "3.88s",
-    speedup: "14.6×",
+    nccBuild: "3.83s",
+    speedup: "14.8×",
     nextJS: "4,260.9 / 1,326.1 KB",
     nccJS: "3,126.9 / 872.4 KB",
     jsDelta: "-26.6% (-34.2% gz)",
-    note: "Warm build: 4.18s vs 12.56s (3.0×). 38/38 concrete routes + 5/5 interactive E2E flows pass.",
+    note: "614 AOT templates/blocks + 663 stateless wrappers inlined. 38/38 concrete routes + 5/5 interactive E2E flows pass.",
   },
   {
     repo: "TailAdmin/free-nextjs-admin-dashboard",
@@ -295,10 +321,10 @@ export default function BenchmarksPage() {
 
         <div className="mt-6 grid grid-cols-2 gap-4 sm:grid-cols-4">
           {[
-            ["4.60×", "vs Classic React 19", "74.92 ms vs 344.82 ms"],
-            ["2.38×", "vs React Compiler", "74.92 ms vs 178.47 ms"],
-            ["2.81×", "Lower peak heap", "2.60 MB vs 7.31 MB RC"],
-            ["-56.1%", "Smaller gzip JS", "32.87 KB vs 74.88 KB RC"],
+            ["4.51×", "vs Classic React 19", "59.87 ms vs 270.19 ms"],
+            ["2.13×", "vs React Compiler", "59.87 ms vs 127.30 ms"],
+            ["4.09×", "Lower peak heap", "2.64 MB vs 10.79 MB RC"],
+            ["-52.2%", "Smaller gzip JS", "35.76 KB vs 74.88 KB RC"],
           ].map(([stat, label, detail]) => (
             <div key={label} className="bliss-card p-5">
               <div className="font-mono text-2xl font-semibold tracking-tight text-[#09090b]">{stat}</div>
@@ -337,11 +363,11 @@ export default function BenchmarksPage() {
               ))}
               <tr className="bg-[#f4f4f5]/70 font-semibold">
                 <td className="px-4 py-3 text-[#09090b]">TOTAL V8 SCRIPT DURATION (8/8 Parity)</td>
-                <td className="px-4 py-3 text-right font-mono text-[#71717a]">344.82 ms</td>
-                <td className="px-4 py-3 text-right font-mono text-[#52525b]">178.47 ms</td>
-                <td className="px-4 py-3 text-right font-mono text-[#09090b]">74.92 ms</td>
-                <td className="px-4 py-3 text-right font-mono text-[#047857]">4.60×</td>
-                <td className="px-4 py-3 text-right font-mono text-[#7c3aed]">2.38×</td>
+                <td className="px-4 py-3 text-right font-mono text-[#71717a]">270.19 ms</td>
+                <td className="px-4 py-3 text-right font-mono text-[#52525b]">127.30 ms</td>
+                <td className="px-4 py-3 text-right font-mono text-[#09090b]">59.87 ms</td>
+                <td className="px-4 py-3 text-right font-mono text-[#047857]">4.51×</td>
+                <td className="px-4 py-3 text-right font-mono text-[#7c3aed]">2.13×</td>
               </tr>
             </tbody>
           </table>
@@ -376,10 +402,112 @@ export default function BenchmarksPage() {
         </div>
       </section>
 
-      {/* 2. Build & Static Bundle */}
+      {/* 2. 4-Way Unbiased Real-World Stress Benchmark */}
+      <section id="realworld-stress" className="mt-14 border-t border-[#e4e4e7] pt-10">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-semibold tracking-[-0.025em] text-[#09090b]">
+              2. Unbiased Real-World Stress Benchmark (4-Way: Classic vs. R-Comp vs. Old nat vs. New nat)
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed text-[#71717a]">
+              Mixed application combining Compat-bailed third-party hook components (keyed data table with edit/swap/rotate/filter/sort), guarded forms + early returns, mixed HTML + stateful component holes, and deferred search. Interleaved Chrome 159 CDP runs (median of 3), <span className="font-medium text-[#047857]">6/6 exact 4-way parity</span>.
+            </p>
+          </div>
+          <a
+            href="https://github.com/MayukhChakrabortyDX/Native-Next/tree/main/benchmarks/realworld-stress"
+            target="_blank"
+            rel="noreferrer"
+            className="text-xs font-medium text-[#7c3aed] hover:text-[#09090b]"
+          >
+            View source &amp; runner →
+          </a>
+        </div>
+
+        <div className="mt-6 grid grid-cols-2 gap-4 sm:grid-cols-4">
+          {[
+            ["3.78×", "vs Classic React 19", "30.23 ms vs 114.41 ms"],
+            ["3.16×", "vs React Compiler", "30.23 ms vs 95.39 ms"],
+            ["11.71×", "vs Old nat v0.4.0", "30.23 ms vs 353.87 ms"],
+            ["27.70×", "Faster keyed table", "11.98 ms vs 331.83 ms old"],
+          ].map(([stat, label, detail]) => (
+            <div key={label} className="bliss-card p-5">
+              <div className="font-mono text-2xl font-semibold tracking-tight text-[#09090b]">{stat}</div>
+              <div className="mt-1.5 text-xs font-medium text-[#27272a]">{label}</div>
+              <div className="mt-0.5 font-mono text-[11px] text-[#71717a]">{detail}</div>
+            </div>
+          ))}
+        </div>
+
+        <div className="mt-6 overflow-x-auto rounded-2xl border border-[#e4e4e7] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-[#e4e4e7] bg-[#f4f4f5] font-mono text-[11px] uppercase tracking-[0.08em] text-[#09090b]">
+                <th className="px-4 py-3 font-semibold">Stress Phase (V8 ScriptDuration)</th>
+                <th className="px-4 py-3 text-right font-semibold">Classic</th>
+                <th className="px-4 py-3 text-right font-semibold">R-Comp</th>
+                <th className="px-4 py-3 text-right font-semibold">Old nat</th>
+                <th className="px-4 py-3 text-right font-semibold">New nat</th>
+                <th className="px-4 py-3 text-right font-semibold">vs Classic</th>
+                <th className="px-4 py-3 text-right font-semibold">vs Old nat</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#f0f0f1]">
+              {REALWORLD_PHASES.map((p) => (
+                <tr key={p.phase} className="transition-colors hover:bg-[#09090b]/[0.015]">
+                  <td className="px-4 py-3 font-medium text-[#09090b]">{p.phase}</td>
+                  <td className="px-4 py-3 text-right font-mono text-[#71717a]">{p.classic}</td>
+                  <td className="px-4 py-3 text-right font-mono text-[#52525b]">{p.compiler}</td>
+                  <td className="px-4 py-3 text-right font-mono text-[#71717a]">{p.oldNat}</td>
+                  <td className="px-4 py-3 text-right font-mono font-semibold text-[#09090b]">{p.newNat}</td>
+                  <td className="px-4 py-3 text-right font-mono font-medium text-[#047857]">{p.vsClassic}</td>
+                  <td className="px-4 py-3 text-right font-mono font-medium text-[#7c3aed]">{p.vsOld}</td>
+                </tr>
+              ))}
+              <tr className="bg-[#f4f4f5]/70 font-semibold">
+                <td className="px-4 py-3 text-[#09090b]">TOTAL V8 SCRIPT DURATION (6/6 Parity)</td>
+                <td className="px-4 py-3 text-right font-mono text-[#71717a]">114.41 ms</td>
+                <td className="px-4 py-3 text-right font-mono text-[#52525b]">95.39 ms</td>
+                <td className="px-4 py-3 text-right font-mono text-[#71717a]">353.87 ms</td>
+                <td className="px-4 py-3 text-right font-mono text-[#09090b]">30.23 ms</td>
+                <td className="px-4 py-3 text-right font-mono text-[#047857]">3.78×</td>
+                <td className="px-4 py-3 text-right font-mono text-[#7c3aed]">11.71×</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div className="mt-5 overflow-x-auto rounded-2xl border border-[#e4e4e7] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.03)]">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-[#e4e4e7] bg-[#f4f4f5] font-mono text-[11px] uppercase tracking-[0.08em] text-[#09090b]">
+                <th className="px-4 py-3 font-semibold">Layout, Memory, Blink DOM &amp; Bundle</th>
+                <th className="px-4 py-3 text-right font-semibold">Classic</th>
+                <th className="px-4 py-3 text-right font-semibold">R-Comp</th>
+                <th className="px-4 py-3 text-right font-semibold">Old nat</th>
+                <th className="px-4 py-3 text-right font-semibold">New nat</th>
+                <th className="px-4 py-3 text-right font-semibold">Delta</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#f0f0f1]">
+              {REALWORLD_MEMORY.map((m) => (
+                <tr key={m.metric} className="transition-colors hover:bg-[#09090b]/[0.015]">
+                  <td className="px-4 py-3 font-medium text-[#09090b]">{m.metric}</td>
+                  <td className="px-4 py-3 text-right font-mono text-[#71717a]">{m.classic}</td>
+                  <td className="px-4 py-3 text-right font-mono text-[#52525b]">{m.compiler}</td>
+                  <td className="px-4 py-3 text-right font-mono text-[#71717a]">{m.oldNat}</td>
+                  <td className="px-4 py-3 text-right font-mono font-semibold text-[#09090b]">{m.newNat}</td>
+                  <td className="px-4 py-3 text-right font-mono font-medium text-[#047857]">{m.note}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* 3. Build & Static Bundle */}
       <section className="mt-14 border-t border-[#e4e4e7] pt-10">
         <h2 className="mb-1 text-lg font-semibold tracking-[-0.025em] text-[#09090b]">
-          2. Cold compilation &amp; static JS output (4 OSS Next.js 16 repos)
+          3. Cold compilation &amp; static JS output (4 OSS Next.js 16 repos)
         </h2>
         <p className="mb-5 text-xs text-[#71717a]">
           Cold output dirs (<code className="font-mono text-[#27272a]">.next/</code> and{" "}
@@ -436,10 +564,10 @@ export default function BenchmarksPage() {
         </div>
       </section>
 
-      {/* 3. Client-side Chrome CDP runtime */}
+      {/* 4. Client-side Chrome CDP runtime */}
       <section className="mt-14 border-t border-[#e4e4e7] pt-10">
         <h2 className="mb-1 text-lg font-semibold tracking-[-0.025em] text-[#09090b]">
-          3. Client-side runtime — arhamkhnz/next-shadcn-admin-dashboard (<code className="font-mono text-sm text-[#52525b]">/dashboard/default</code>)
+          4. Client-side runtime — arhamkhnz/next-shadcn-admin-dashboard (<code className="font-mono text-sm text-[#52525b]">/dashboard/default</code>)
         </h2>
         <p className="mb-5 text-xs text-[#71717a]">
           Headless Chrome CDP, median of 3 cold-cache navigations (+ 1 discarded warmup), viewport{" "}
@@ -495,10 +623,10 @@ export default function BenchmarksPage() {
         </div>
       </section>
 
-      {/* 4. Where we are currently behind baseline */}
+      {/* 5. Where we are currently behind baseline */}
       <section className="mt-14 border-t border-[#e4e4e7] pt-10">
         <h2 className="mb-4 text-lg font-semibold tracking-[-0.025em] text-[#09090b]">
-          4. Where we are currently behind baseline
+          5. Where we are currently behind baseline
         </h2>
         <div className="overflow-hidden rounded-2xl border border-[#e4e4e7] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.04)]">
           <div className="divide-y divide-[#f0f0f1]">
@@ -548,6 +676,7 @@ export default function BenchmarksPage() {
             <div className="flex flex-col items-start gap-2.5">
               <CopyCommand command="go build -o nat ./cmd/nat" />
               <CopyCommand command="cd benchmarks/react19-gauntlet && npm install && npm run bench" />
+              <CopyCommand command="cd benchmarks/realworld-stress && npm install && node run-benchmark.mjs" />
               <CopyCommand command="node scripts/benchmark.mjs --setup && node scripts/perf-benchmark.mjs" />
             </div>
             <p className="mt-4 text-[11px] leading-relaxed text-[#71717a]">

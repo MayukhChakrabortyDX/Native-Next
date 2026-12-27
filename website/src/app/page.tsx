@@ -7,9 +7,9 @@ const DOWNLOAD_URL = `${REPO_URL}/releases/latest`;
 
 const PIPELINE = [
   ["01", "Understand", "internal/understand", "tsgo AST, App Router scan, RSC boundary graph"],
-  ["02", "Transform", "internal/transform", "Hoisted <template>, custom hook inlining, Bitmask AOT"],
+  ["02", "Transform", "internal/transform", "Tier 0 SVG folding, Tier 1 Bitmask AOT, Tier 1.5 wrapper inlining, Tier 2 $blk"],
   ["03", "Construct", "internal/construct", "Strict tsgo type check, _islands.js, route wrappers"],
-  ["04", "Bundle", "internal/bundle", "esbuild chunks, assets, _rsc/*, _api/*, config.json"],
+  ["04", "Bundle", "internal/bundle", "esbuild chunks, assets, _rsc/*, _api/*, RFC 9842 headers"],
   ["05", "Link", "internal/link", "Whole-program chunk LTO, modulepreload hints"],
 ];
 
@@ -111,10 +111,43 @@ export default function HomePage() {
 
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
           {[
-            ["4.60×", "vs Classic React 19", "74.92 ms vs 344.82 ms"],
-            ["2.38×", "vs React Compiler", "74.92 ms vs 178.47 ms"],
-            ["2.81×", "Lower peak heap", "2.60 MB vs 7.31 MB RC"],
-            ["-56.1%", "Smaller gzip JS", "32.87 KB vs 74.88 KB RC"],
+            ["4.51×", "vs Classic React 19", "59.87 ms vs 270.19 ms"],
+            ["2.13×", "vs React Compiler", "59.87 ms vs 127.30 ms"],
+            ["4.09×", "Lower peak heap", "2.64 MB vs 10.79 MB RC"],
+            ["-52.2%", "Smaller gzip JS", "35.76 KB vs 74.88 KB RC"],
+          ].map(([stat, label, detail]) => (
+            <div key={label} className="bliss-card p-5">
+              <div className="font-mono text-2xl font-semibold tracking-tight text-[#09090b]">{stat}</div>
+              <div className="mt-1.5 text-xs font-medium text-[#27272a]">{label}</div>
+              <div className="mt-0.5 font-mono text-[11px] text-[#71717a]">{detail}</div>
+            </div>
+          ))}
+        </div>
+
+        {/* 4-Way Real-World Stress highlight */}
+        <div className="mb-5 mt-12 flex flex-wrap items-baseline justify-between gap-2">
+          <div>
+            <h3 className="text-base font-semibold tracking-[-0.02em] text-[#09090b]">
+              4-Way Unbiased Real-World Stress (Tier 0 + 1 + 1.5 + 2)
+            </h3>
+            <p className="mt-0.5 text-xs text-[#71717a]">
+              Keyed data table (edit/swap/rotate/sort), forms + early returns, mixed cards + stateful holes, deferred search · 6/6 exact parity
+            </p>
+          </div>
+          <Link
+            href="/benchmarks#realworld-stress"
+            className="text-xs font-medium text-[#7c3aed] transition-colors hover:text-[#09090b]"
+          >
+            Full 4-way breakdown →
+          </Link>
+        </div>
+
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+          {[
+            ["3.78×", "vs Classic React 19", "30.23 ms vs 114.41 ms"],
+            ["3.16×", "vs React Compiler", "30.23 ms vs 95.39 ms"],
+            ["11.71×", "vs Old nat v0.4.0", "30.23 ms vs 353.87 ms"],
+            ["0 leaks", "Blink DOM & Heap", "2.11 MB peak · -64.4% gz"],
           ].map(([stat, label, detail]) => (
             <div key={label} className="bliss-card p-5">
               <div className="font-mono text-2xl font-semibold tracking-tight text-[#09090b]">{stat}</div>
@@ -139,8 +172,7 @@ export default function HomePage() {
               >
                 arhamkhnz/next-shadcn-admin-dashboard
               </a>{" "}
-              · 360 TS/TSX files · Next 16.5.3 / React 19.3.1 ·{" "}
-              <code className="font-mono text-[#52525b]">/dashboard/default</code>
+              · 358 TS/TSX files · 39 routes · 614 AOT templates · 663 wrappers inlined
             </p>
           </div>
           <Link
@@ -153,7 +185,7 @@ export default function HomePage() {
 
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
           {[
-            ["14.6×", "Faster cold build", "3.88s vs 56.52s"],
+            ["14.8×", "Faster cold build", "3.83s vs 56.52s"],
             ["2.42×", "Faster V8 script", "597.7 ms vs 1,446.0 ms"],
             ["-35.7%", "Less JS heap", "8.65 MB vs 13.46 MB"],
             ["-34.2%", "Gzipped JS", "872.4 KB vs 1,326.1 KB"],
@@ -197,8 +229,11 @@ export default function HomePage() {
             <h2 className="mb-4 text-base font-semibold tracking-[-0.02em] text-[#09090b]">Key mechanics</h2>
             <ul className="space-y-3 text-xs leading-relaxed text-[#52525b]">
               <li>
-                <span className="font-semibold text-[#09090b]">Bitmask AOT</span> — All 19 React 19 hooks compile to local{" "}
-                <code className="font-mono text-[#27272a]">let</code> slots + integer dirty bitmasks with zero Fiber tree.
+                <span className="font-semibold text-[#09090b]">Multi-Tier AOT (0 / 1 / 1.5 / 2)</span> —{" "}
+                <code className="font-mono text-[#27272a]">lucide-react</code> icons fold to inline{" "}
+                <code className="font-mono text-[#27272a]">&lt;svg&gt;</code>, hooks compile to 32-bit Bitmask AOT,
+                stateless wrappers inline under size budgets, and Compat-bailed subtrees lower to{" "}
+                <code className="font-mono text-[#27272a]">$blk</code> blocks with LIS list reconciliation.
               </li>
               <li>
                 <span className="font-semibold text-[#09090b]">True RSC split</span> — Server Components stay in{" "}
