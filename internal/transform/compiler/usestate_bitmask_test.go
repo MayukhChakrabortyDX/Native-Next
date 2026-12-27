@@ -26,7 +26,8 @@ export default function Counter() {
 			}
 		}
 		for _, want := range []string{
-			"import { $q, template } from \"@native-next/runtime\";",
+			"import { $q } from \"@native-next/runtime\";",
+			"document.createElement(\"button\")",
 			"let _d: number = 0; let _fl!: () => void;",
 			"let count: any = 0, _n$0: any = count;",
 			"_n$0 = typeof _x === 'function' ? _x(_d & 1 ? _n$0 : count) : _x; if (!_d) $q(_fl); _d |= 1;",

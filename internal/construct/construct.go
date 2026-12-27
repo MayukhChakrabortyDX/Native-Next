@@ -656,7 +656,8 @@ declare module "@native-next/runtime" {
   export function $trEnter(): void;
   export function $trExit(): void;
   export function $onTrEnd(fn: () => void): void;
-  export function $defer(fn: () => void, prev?: any): any;
+  export function $defer(fn: (() => void) | null, prev?: any): any;
+  export function $reconcile(parent: any, oldEntries: any[], nextEntries: any[], refNode: any, isMulti?: boolean): void;
   export const $formCtx: any;
   export function $formAct(el: any, fn: any, cell?: any): void;
   export function $formBtnAct(el: any, fn: any): void;

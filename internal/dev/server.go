@@ -224,6 +224,10 @@ func newStaticHandler(staticDir string, runner *fnRunner, configRules []configRo
 			if info, err := os.Stat(cand); err == nil && !info.IsDir() {
 				if strings.HasPrefix(filepath.ToSlash(relCheck), "_nn/") {
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+					if strings.HasSuffix(cand, ".js") && info.Size() >= 500 && w.Header().Get("Use-As-Dictionary") == "" {
+						w.Header().Set("Use-As-Dictionary", `match="/_nn/*.js", match-dest=("script")`)
+						w.Header().Add("Vary", "Available-Dictionary")
+					}
 				}
 				http.ServeFile(w, r, cand)
 				return

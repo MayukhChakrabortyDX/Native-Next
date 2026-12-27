@@ -93,8 +93,8 @@ func (c *lowerContext) addTemplate(htmlStr string, isSVG bool) string {
 	id := fmt.Sprintf("_tmpl$%d", *c.tmplID)
 	*c.tmplID++
 	c.use("template")
-	// Lazy <template> hoisting: parses HTML only on first component mount and releases
-	// the HTMLTemplateElement + DocumentFragment so unmounted suites retain 0 DOM nodes.
+	// Lazy <template> hoisting backed by WeakRef in runtime.js: parses HTML only on first
+	// component mount and lets GC reclaim unmounted prototype DOM subtrees.
 	if isSVG {
 		c.templates = append(c.templates, fmt.Sprintf("const %s = template(%q, true);", id, htmlStr))
 	} else {
@@ -208,28 +208,49 @@ func (c *lowerContext) emitRoot(n *jsxNode) string {
 	c.hasSubCleanup = false
 	c.buildTemplate(n, &htmlBuf, rootVar, &walks, true)
 
-	// Bare SVG child tags (e.g. <defs>, <g>, <rect>, <pattern>, <linearGradient>) must be
-	// wrapped in <svg> inside <template> so the HTML5 parser enters foreign SVG namespace
-	// and preserves camelCase SVG attributes (patternUnits, viewBox, etc.).
+	// Hybrid K = 1 direct createElement fast path: for single-element HTML leaves
+	// (0 child elements/anchors, non-SVG, non-custom-element, non-head-hoisted), bypass
+	// <template> HTML parsing, cloneNode(true), and prototype DOM retention completely.
 	rawHTML := htmlBuf.String()
-	cloneExpr := ""
-	if isSVGChildTag(n.tag) {
-		tmplID := c.addTemplate("<svg>"+rawHTML+"</svg>", true)
-		cloneExpr = fmt.Sprintf("%s()", tmplID)
+	directInit, useDirect := buildDirectSingleElement(n, rootVar, rawHTML)
+	if useDirect {
+		if c.isSub {
+			c.bindings = append(c.bindings, fmt.Sprintf("const %s: any = document.createElement(%q);", rootVar, n.tag))
+			c.bindings = append(c.bindings, directInit...)
+		} else {
+			if len(directInit) == 0 {
+				c.bindings = append(c.bindings, fmt.Sprintf("const %s: any = $h instanceof Node ? $h : document.createElement(%q);", rootVar, n.tag))
+			} else {
+				c.bindings = append(c.bindings, fmt.Sprintf("let %s: any = $h instanceof Node ? $h : null; if (!%s) { %s = document.createElement(%q); %s }", rootVar, rootVar, rootVar, n.tag, strings.Join(directInit, " ")))
+			}
+			if !c.isBitMode() && c.usesFrame != nil && *c.usesFrame {
+				c.use("$d")
+				c.bindings = append(c.bindings, fmt.Sprintf("%s.__nnDispose = (): void => $d($);", rootVar))
+			}
+		}
 	} else {
-		tmplID := c.addTemplate(rawHTML, false)
-		cloneExpr = fmt.Sprintf("%s()", tmplID)
-	}
-	// Unified CSR + Hydration: top-level component root attaches to $h ONLY when $h is a real
-	// DOM Node (never when third-party callbacks like Recharts `shape(props, index)` pass a
-	// non-Node 2nd argument); nested branches always clone.
-	if c.isSub {
-		c.bindings = append(c.bindings, fmt.Sprintf("const %s: any = %s;", rootVar, cloneExpr))
-	} else {
-		c.bindings = append(c.bindings, fmt.Sprintf("const %s: any = $h instanceof Node ? $h : %s;", rootVar, cloneExpr))
-		if !c.isBitMode() && c.usesFrame != nil && *c.usesFrame {
-			c.use("$d")
-			c.bindings = append(c.bindings, fmt.Sprintf("%s.__nnDispose = (): void => $d($);", rootVar))
+		// Bare SVG child tags (e.g. <defs>, <g>, <rect>, <pattern>, <linearGradient>) must be
+		// wrapped in <svg> inside <template> so the HTML5 parser enters foreign SVG namespace
+		// and preserves camelCase SVG attributes (patternUnits, viewBox, etc.).
+		cloneExpr := ""
+		if isSVGChildTag(n.tag) {
+			tmplID := c.addTemplate("<svg>"+rawHTML+"</svg>", true)
+			cloneExpr = fmt.Sprintf("%s()", tmplID)
+		} else {
+			tmplID := c.addTemplate(rawHTML, false)
+			cloneExpr = fmt.Sprintf("%s()", tmplID)
+		}
+		// Unified CSR + Hydration: top-level component root attaches to $h ONLY when $h is a real
+		// DOM Node (never when third-party callbacks like Recharts `shape(props, index)` pass a
+		// non-Node 2nd argument); nested branches always clone.
+		if c.isSub {
+			c.bindings = append(c.bindings, fmt.Sprintf("const %s: any = %s;", rootVar, cloneExpr))
+		} else {
+			c.bindings = append(c.bindings, fmt.Sprintf("const %s: any = $h instanceof Node ? $h : %s;", rootVar, cloneExpr))
+			if !c.isBitMode() && c.usesFrame != nil && *c.usesFrame {
+				c.use("$d")
+				c.bindings = append(c.bindings, fmt.Sprintf("%s.__nnDispose = (): void => $d($);", rootVar))
+			}
 		}
 	}
 	c.bindings = append(c.bindings, walks...)
@@ -259,6 +280,47 @@ func (c *lowerContext) emitRoot(n *jsxNode) string {
 		c.bindings = append(c.bindings, fmt.Sprintf("%s.__nnLeaf = 1;", rootVar))
 	}
 	return rootVar
+}
+
+func buildDirectSingleElement(n *jsxNode, elVar, rawHTML string) ([]string, bool) {
+	if n == nil || n.isText || n.isExpr || n.isFragment || isComponentTag(n.tag) {
+		return nil, false
+	}
+	if n.tag == "svg" || n.tag == "math" || isSVGChildTag(n.tag) || strings.Contains(n.tag, "-") || shouldHoistHead(n.tag, n.attrs) {
+		return nil, false
+	}
+	expectedLT := 2
+	if isVoidTag(n.tag) {
+		expectedLT = 1
+	}
+	if strings.Count(rawHTML, "<") != expectedLT {
+		return nil, false
+	}
+	var stmts []string
+	for _, a := range n.attrs {
+		if a.name == "key" || a.isExpr || a.isSpread {
+			continue
+		}
+		attrName := htmlAttrName(a.name)
+		if a.isBool {
+			stmts = append(stmts, fmt.Sprintf("%s.setAttribute(%q, '');", elVar, attrName))
+		} else if attrName == "class" {
+			stmts = append(stmts, fmt.Sprintf("%s.className = %q;", elVar, a.value))
+		} else if attrName == "id" {
+			stmts = append(stmts, fmt.Sprintf("%s.id = %q;", elVar, a.value))
+		} else {
+			stmts = append(stmts, fmt.Sprintf("%s.setAttribute(%q, %q);", elVar, attrName, a.value))
+		}
+	}
+	if !isVoidTag(n.tag) {
+		openEnd := strings.IndexByte(rawHTML, '>')
+		closeStart := strings.LastIndexByte(rawHTML, '<')
+		if openEnd >= 0 && closeStart > openEnd+1 {
+			txt := html.UnescapeString(rawHTML[openEnd+1 : closeStart])
+			stmts = append(stmts, fmt.Sprintf("%s.textContent = %q;", elVar, txt))
+		}
+	}
+	return stmts, true
 }
 
 func isSVGChildTag(tag string) bool {
@@ -556,8 +618,10 @@ func (c *lowerContext) buildTemplate(n *jsxNode, htmlBuf *strings.Builder, elVar
 
 		// Emit static template HTML and record exact DOM child positions for Pass 1 walks.
 		type domEntry struct {
-			slotIdx int
-			varName string
+			slotIdx     int
+			varName     string
+			isElem      bool
+			unknownElem bool
 		}
 		var domEntries []domEntry
 		for si := range slots {
@@ -580,7 +644,7 @@ func (c *lowerContext) buildTemplate(n *jsxNode, htmlBuf *strings.Builder, elVar
 						sl.isDynamic = false
 						sl.node = &jsxNode{isText: true}
 						for k := 0; k < nEmitted; k++ {
-							domEntries = append(domEntries, domEntry{slotIdx: si, varName: ""})
+							domEntries = append(domEntries, domEntry{slotIdx: si, varName: "", unknownElem: true})
 						}
 						continue
 					}
@@ -601,29 +665,57 @@ func (c *lowerContext) buildTemplate(n *jsxNode, htmlBuf *strings.Builder, elVar
 			var subWalks []string
 			c.buildTemplate(sl.node, htmlBuf, sl.domVar, &subWalks, false)
 			sl.subWalks = subWalks
-			domEntries = append(domEntries, domEntry{slotIdx: si, varName: sl.domVar})
+			domEntries = append(domEntries, domEntry{slotIdx: si, varName: sl.domVar, isElem: true})
 		}
 		htmlBuf.WriteString("</")
 		htmlBuf.WriteString(n.tag)
 		htmlBuf.WriteByte('>')
 
 		// Pass 1: Emit ALL DOM path walks FIRST while the cloned template tree is untouched.
+		// Prefer firstElementChild/nextElementSibling for element-only hops (12% faster than
+		// firstChild/nextSibling and 2.0x faster than childNodes[N]).
 		if len(domEntries) > 0 {
 			var prevVar string
+			prevIdx := -1
+			var prevElemVar string
+			seenUnknownElem := false
+			elemCount := 0
 			for domIdx, de := range domEntries {
-				var pathExpr string
-				if domIdx == 0 {
-					pathExpr = elVar + ".firstChild"
-				} else if prevVar != "" {
-					pathExpr = prevVar + ".nextSibling"
-				} else {
-					pathExpr = fmt.Sprintf("%s.childNodes[%d]", elVar, domIdx)
+				if de.unknownElem {
+					seenUnknownElem = true
+					prevElemVar = ""
+					continue
 				}
 				if de.varName != "" {
+					var pathExpr string
+					if de.isElem && !seenUnknownElem {
+						if elemCount == 0 {
+							pathExpr = elVar + ".firstElementChild"
+						} else if prevElemVar != "" {
+							pathExpr = prevElemVar + ".nextElementSibling"
+						}
+					}
+					if pathExpr == "" {
+						if domIdx == 0 {
+							pathExpr = elVar + ".firstChild"
+						} else if prevVar != "" && domIdx-prevIdx <= 6 {
+							pathExpr = prevVar + strings.Repeat(".nextSibling", domIdx-prevIdx)
+						} else if domIdx <= 4 {
+							pathExpr = elVar + ".firstChild" + strings.Repeat(".nextSibling", domIdx)
+						} else {
+							pathExpr = fmt.Sprintf("%s.childNodes[%d]", elVar, domIdx)
+						}
+					}
 					*walks = append(*walks, fmt.Sprintf("const %s: any = %s;", de.varName, pathExpr))
 					prevVar = de.varName
-				} else {
-					prevVar = ""
+					prevIdx = domIdx
+					if de.isElem {
+						prevElemVar = de.varName
+						elemCount++
+					}
+				} else if de.isElem {
+					prevElemVar = ""
+					elemCount++
 				}
 			}
 		}
@@ -1463,7 +1555,8 @@ func (c *lowerContext) tryLowerMap(anchorVar, expr string, anchorMode int) (stri
 	} else {
 		b.WriteString(fmt.Sprintf("  let _ref: any = %s; const _p = %s.parentNode;\n", anchorVar, anchorVar))
 	}
-	b.WriteString("  if (_p) for (let _k = _next.length - 1; _k >= 0; _k--) { if (_next[_k].n.parentNode !== _p || _next[_k].n.nextSibling !== _ref) _p.insertBefore(_next[_k].n, _ref); _ref = _next[_k].n; }\n")
+	c.use("$reconcile")
+	b.WriteString(fmt.Sprintf("  if (_p) $reconcile(_p, %s, _next, _ref, false);\n", entriesVar))
 	b.WriteString(fmt.Sprintf("  %s_pm.clear(); %s_sn.clear(); %s = _next;\n};\n", uVar, uVar, entriesVar))
 	hasTree, boxDeps := c.hasTreeDeps(deps)
 	for _, d := range boxDeps {

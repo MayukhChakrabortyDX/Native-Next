@@ -64,6 +64,14 @@ func WriteConfig(outDir string, m *router.Manifest, actionIDs []string, nextCfg 
 			},
 			Continue: true,
 		},
+		{
+			Src: "^/_nn/(chunk|entry)-.*\\.js$",
+			Headers: map[string]string{
+				"Use-As-Dictionary": `match="/_nn/*.js", match-dest=("script")`,
+				"Vary":              "Available-Dictionary",
+			},
+			Continue: true,
+		},
 	}
 
 	if nextCfg != nil {

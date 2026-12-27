@@ -1406,7 +1406,7 @@ func lowerHookCall(h tsshim.HookCall, lctx *lowerContext) (string, bool) {
 			tVar := dvVar + "_t"
 			vVar := dvVar + "_v"
 			scVar := dvVar + "_s"
-			lctx.bit.disposes = append(lctx.bit.disposes, fmt.Sprintf("if (%s) { clearTimeout(%s); %s = 0; }", tVar, tVar, tVar))
+			lctx.bit.disposes = append(lctx.bit.disposes, fmt.Sprintf("if (%s) { $defer(null, %s); %s = 0; }", tVar, tVar, tVar))
 			if depState != 0 || depProp != 0 {
 				lctx.bit.memos = append(lctx.bit.memos, bitMemo{
 					name:     vVar,

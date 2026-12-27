@@ -1666,7 +1666,7 @@ export function useDeferredValue(value, initialValue) {
   useEffect(() => {
     if (Object.is(deferred, value)) return;
     const t = $defer(() => setDeferred(value));
-    return () => clearTimeout(t);
+    return () => $defer(null, t);
   }, [value]);
   return deferred;
 }

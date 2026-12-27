@@ -424,9 +424,42 @@ export function $getTrTypes() {
 export function $onTrEnd(fn) {
   if (_trDepth > 0 && typeof fn === "function") _trEnd.add(fn);
 }
+const _hasYield = typeof scheduler !== "undefined" && typeof scheduler.yield === "function";
+let _mc = null;
+let _mcQ = [];
+function _scheduleDefer(tok, fn) {
+  if (_hasYield) {
+    scheduler.yield().then(() => {
+      if (!tok.c) fn();
+    });
+  } else if (typeof MessageChannel !== "undefined") {
+    if (!_mc) {
+      _mc = new MessageChannel();
+      _mc.port1.onmessage = () => {
+        const q = _mcQ;
+        _mcQ = [];
+        for (let i = 0; i < q.length; i++) {
+          if (!q[i][0].c) q[i][1]();
+        }
+      };
+    }
+    _mcQ.push([tok, fn]);
+    if (_mcQ.length === 1) _mc.port2.postMessage(0);
+  } else {
+    tok.t = setTimeout(() => {
+      if (!tok.c) fn();
+    }, 0);
+  }
+}
 export function $defer(fn, prev) {
-  if (prev) clearTimeout(prev);
-  return setTimeout(fn, 0);
+  if (prev) {
+    prev.c = true;
+    if (prev.t) clearTimeout(prev.t);
+  }
+  if (!fn) return 0;
+  const tok = { c: false, t: 0 };
+  _scheduleDefer(tok, fn);
+  return tok;
 }
 
 const _FORM_IDLE = Object.freeze({ pending: false, data: null, method: null, action: null });
@@ -815,12 +848,14 @@ export function batch(fn) {
 // --- DOM Primitives ---
 
 export function template(html, isSVG) {
-  let cached;
+  let ref;
   return () => {
+    let cached = ref ? ref.deref() : undefined;
     if (!cached) {
       const t = document.createElement("template");
       t.innerHTML = html;
       cached = isSVG ? t.content.firstChild.firstChild : t.content.firstChild;
+      ref = typeof WeakRef !== "undefined" ? new WeakRef(cached) : { deref: () => cached };
     }
     return cached.cloneNode(true);
   };
@@ -1206,23 +1241,167 @@ export function each(anchor, getItems, keyFn, renderItem, mode) {
       }
     }
 
-    // Minimal backward anchor insertion to guarantee exact order
-    let refNode = isContainer ? null : anchor;
+    // Minimal Head/Tail + LIS reconciliation to guarantee exact order with minimum DOM moves
+    const refNode = isContainer ? null : anchor;
     const parent = isContainer ? anchor : (anchor ? anchor.parentNode : null);
     if (parent) {
-      for (let i = nextEntries.length - 1; i >= 0; i--) {
-        const nodes = nextEntries[i].nodes;
-        for (let j = nodes.length - 1; j >= 0; j--) {
-          if (nodes[j].nextSibling !== refNode) {
-            parent.insertBefore(nodes[j], refNode);
-          }
-          refNode = nodes[j];
-        }
-      }
+      $reconcile(parent, entries, nextEntries, refNode, true);
     }
 
     entries = nextEntries;
   });
+}
+
+// Compute Longest Increasing Subsequence indices on positive values (> 0) in arr.
+function _lis(arr) {
+  const n = arr.length;
+  const prev = new Int32Array(n);
+  const tails = [];
+  for (let i = 0; i < n; i++) {
+    const v = arr[i];
+    if (v === 0) continue;
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (arr[tails[mid]] < v) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0) prev[i] = tails[lo - 1];
+    tails[lo] = i;
+  }
+  let len = tails.length;
+  const res = new Int32Array(len);
+  let k = len > 0 ? tails[len - 1] : 0;
+  for (let i = len - 1; i >= 0; i--) {
+    res[i] = k;
+    k = prev[k];
+  }
+  return res;
+}
+
+// Head/Tail trimming + LIS keyed DOM reconciler shared by each() and compiled .map() loops.
+// When isMulti is false, entries have shape { k, n } (single Node).
+// When isMulti is true, entries have shape { key, nodes } (Node[]).
+export function $reconcile(parent, oldEntries, nextEntries, refNode, isMulti) {
+  const nextLen = nextEntries.length;
+  if (nextLen === 0) return;
+
+  if (!isMulti) {
+    let s = 0;
+    let e1 = oldEntries.length - 1;
+    let e2 = nextLen - 1;
+    while (s <= e1 && s <= e2 && oldEntries[s].k === nextEntries[s].k && nextEntries[s].n.parentNode === parent) {
+      s++;
+    }
+    while (s <= e1 && s <= e2 && oldEntries[e1].k === nextEntries[e2].k && nextEntries[e2].n.parentNode === parent) {
+      refNode = nextEntries[e2].n;
+      e1--;
+      e2--;
+    }
+    if (s > e2) return;
+    if (s > e1) {
+      for (let i = e2; i >= s; i--) {
+        const n = nextEntries[i].n;
+        parent.insertBefore(n, refNode);
+        refNode = n;
+      }
+      return;
+    }
+    const toMove = e2 - s + 1;
+    const oldPos = new Map();
+    for (let i = s; i <= e1; i++) oldPos.set(oldEntries[i].k, i + 1);
+    const sources = new Int32Array(toMove);
+    let moved = false;
+    let maxPos = 0;
+    for (let i = 0; i < toMove; i++) {
+      const en = nextEntries[s + i];
+      const p = en.n.parentNode === parent ? (oldPos.get(en.k) || 0) : 0;
+      sources[i] = p;
+      if (p > 0) {
+        if (p < maxPos) moved = true;
+        else maxPos = p;
+      }
+    }
+    const seq = moved ? _lis(sources) : null;
+    let j = seq ? seq.length - 1 : -1;
+    for (let i = toMove - 1; i >= 0; i--) {
+      const n = nextEntries[s + i].n;
+      if (sources[i] === 0) {
+        parent.insertBefore(n, refNode);
+      } else if (moved) {
+        if (j >= 0 && i === seq[j]) {
+          j--;
+        } else {
+          parent.insertBefore(n, refNode);
+        }
+      }
+      refNode = n;
+    }
+    return;
+  }
+
+  // Multi-node entries ({ key, nodes }) for each()
+  let s = 0;
+  let e1 = oldEntries.length - 1;
+  let e2 = nextLen - 1;
+  while (s <= e1 && s <= e2 && oldEntries[s].key === nextEntries[s].key) {
+    const ns = nextEntries[s].nodes;
+    if (ns.length > 0 && ns[0].parentNode !== parent) break;
+    s++;
+  }
+  while (s <= e1 && s <= e2 && oldEntries[e1].key === nextEntries[e2].key) {
+    const ns = nextEntries[e2].nodes;
+    if (ns.length > 0 && ns[0].parentNode !== parent) break;
+    if (ns.length > 0) refNode = ns[0];
+    e1--;
+    e2--;
+  }
+  if (s > e2) return;
+  if (s > e1) {
+    for (let i = e2; i >= s; i--) {
+      const ns = nextEntries[i].nodes;
+      for (let m = ns.length - 1; m >= 0; m--) {
+        parent.insertBefore(ns[m], refNode);
+        refNode = ns[m];
+      }
+    }
+    return;
+  }
+  const toMove = e2 - s + 1;
+  const oldPos = new Map();
+  for (let i = s; i <= e1; i++) oldPos.set(oldEntries[i].key, i + 1);
+  const sources = new Int32Array(toMove);
+  let moved = false;
+  let maxPos = 0;
+  for (let i = 0; i < toMove; i++) {
+    const en = nextEntries[s + i];
+    const ns = en.nodes;
+    const p = (ns.length === 0 || ns[0].parentNode === parent) ? (oldPos.get(en.key) || 0) : 0;
+    sources[i] = p;
+    if (p > 0) {
+      if (p < maxPos) moved = true;
+      else maxPos = p;
+    }
+  }
+  const seq = moved ? _lis(sources) : null;
+  let j = seq ? seq.length - 1 : -1;
+  for (let i = toMove - 1; i >= 0; i--) {
+    const ns = nextEntries[s + i].nodes;
+    if (ns.length === 0) continue;
+    const pinned = sources[i] > 0 && (!moved || (j >= 0 && i === seq[j]));
+    if (pinned) {
+      if (moved && j >= 0 && i === seq[j]) j--;
+      refNode = ns[0];
+    } else {
+      for (let m = ns.length - 1; m >= 0; m--) {
+        if (ns[m].parentNode !== parent || ns[m].nextSibling !== refNode) {
+          parent.insertBefore(ns[m], refNode);
+        }
+        refNode = ns[m];
+      }
+    }
+  }
 }
 
 // Context snapshot registry so async components and Suspense boundaries retain

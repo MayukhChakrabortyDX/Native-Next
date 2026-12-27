@@ -182,9 +182,9 @@ export function Panel({ title }: { title: string }) {
 }
 `
 	res := CompileFile("Panel.tsx", src)
-	// After 3 unrolled <li> nodes, the <div> must be childNodes[3], NOT firstChild / childNodes[0]!
-	if !strings.Contains(res.Code, ".childNodes[3]") {
-		t.Fatalf("expected sibling after 3 unrolled items to use childNodes[3]:\n%s", res.Code)
+	// After 3 unrolled <li> nodes, the <div> must walk past all 3 siblings (index 3), NOT firstChild alone!
+	if !strings.Contains(res.Code, ".firstChild.nextSibling.nextSibling.nextSibling;") && !strings.Contains(res.Code, ".childNodes[3]") {
+		t.Fatalf("expected sibling after 3 unrolled items to walk to index 3:\n%s", res.Code)
 	}
 	// `{body}` must mount via `toNodes(...)` so DOM elements and nested Fragments don't stringify to "[object ...]".
 	if !strings.Contains(res.Code, "toNodes(_v$") {
