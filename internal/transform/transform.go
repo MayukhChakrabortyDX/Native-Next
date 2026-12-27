@@ -71,8 +71,13 @@ func RunWithProgress(g *understand.ProjectGraph, onProgress func(stage, label st
 
 	res = &Result{}
 
-	// 1. Cross-file static component coalescing ("Qualance")
+	// 1. Cross-file static component coalescing ("Qualance") & Tier 1.5 stateless wrapper inlining
 	candidates := compiler.AnalyzeStaticComponents(g.RawSources)
+	wrappers := compiler.AnalyzeStatelessWrappers(g.RawSources, g.ProjectDir)
+	knownFiles := make(map[string]bool, len(g.RawSources))
+	for p := range g.RawSources {
+		knownFiles[filepath.Clean(p)] = true
+	}
 
 	// 2. Transform every parsed module in parallel (5-worker pool matching MaxSlots)
 	// Deterministic order by sorting module paths before dispatch and merging by index.
@@ -151,10 +156,11 @@ func RunWithProgress(g *understand.ProjectGraph, onProgress func(stage, label st
 					}
 
 					coalescedSrc, nCoalesced := compiler.CoalesceJSX(path, rawSrc, candidates)
-					compiled := compiler.CompileFile(path, coalescedSrc)
+					inlinedSrc, nInlined := compiler.InlineStatelessWrappers(path, coalescedSrc, wrappers, g.ProjectDir, knownFiles)
+					compiled := compiler.CompileFile(path, inlinedSrc)
 					mr := modResult{
 						actions:   inlineActs,
-						coalesced: nCoalesced,
+						coalesced: nCoalesced + nInlined,
 						templates: compiled.Templates,
 						signals:   compiled.Signals,
 						diags:     compiled.Diagnostics,

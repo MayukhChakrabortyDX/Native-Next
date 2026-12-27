@@ -159,6 +159,13 @@ func CompileFileWithHooks(filename string, src string, externalHooks map[string]
 		sf = tsshim.ParseFile(filename, code)
 	}
 
+	// Optimize `cn("base", className)` -> `(className ? cn("base", className) : "base")`
+	// for a 5.0x empty-className fast path while preserving 100% twMerge conflict resolution.
+	if optimized, changed := OptimizeCNCalls(filename, code); changed {
+		code = optimized
+		sf = tsshim.ParseFile(filename, code)
+	}
+
 	var hoistedTemplates []string
 	var out strings.Builder
 	cursor := 0
