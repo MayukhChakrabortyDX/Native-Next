@@ -22,7 +22,7 @@ const ROWS: SupportRow[] = [
   { category: "React 19", feature: "Head Hoisting, Preloading & Custom Elements", status: "supported", notes: "Ref-counted <head> hoisting, 6 preload APIs, direct custom element properties/events." },
   { category: "React 19", feature: "<Activity>, <ViewTransition>, <Profiler>, cache()", status: "compat", notes: "React 19.1/19.2 state/DOM preservation, AsyncLocalStorage cache(), ViewTransition." },
   { category: "React 19", feature: "Suspense + use(Promise) + ErrorBoundary", status: "compat", notes: "Streamed RSC promises, async ErrorBoundary bubbling, complete Class lifecycles." },
-  { category: "React 19", feature: "Radix UI, @atomity/ui, motion, createPortal", status: "compat", notes: "__nnCompatCall bridge + 4-phase in-place morphing & reusable portals." },
+  { category: "React 19", feature: "Radix UI, motion, createPortal", status: "compat", notes: "__nnCompatCall bridge + 4-phase in-place morphing & reusable portals." },
   { category: "React 19", feature: "React ≤18 deprecated APIs", status: "unsupported", notes: "Excluded by strict version lock." },
   { category: "React 19", feature: "Private Fiber internals", status: "unsupported", notes: "No Fiber reconciler." },
 
