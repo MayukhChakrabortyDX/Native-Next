@@ -17,6 +17,9 @@ coverage.txt
 # Cloned benchmark repositories (populated by `node scripts/benchmark.mjs --setup`)
 tests/
 
+# Local Remotion promo video project
+video/
+
 # Node & Next.js dependencies / build outputs (at any depth)
 **/node_modules/
 **/.next/
