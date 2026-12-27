@@ -52,6 +52,7 @@ func CompileFileWithHooks(filename string, src string, externalHooks map[string]
 	nextHelpers := map[string]bool{}
 	var keptImports []string
 	var reactImportsInfo []tsshim.ImportInfo
+	var lucideImportsInfo []tsshim.ImportInfo
 	var impEdits []tsshim.TextEdit
 
 	if ds, de, ok := tsshim.DirectiveSpan(sf); ok {
@@ -111,6 +112,11 @@ func CompileFileWithHooks(filename string, src string, externalHooks map[string]
 		case "next/navigation", "next/router":
 			keptImports = append(keptImports, fmt.Sprintf(`import %s from "@native-next/next";`, imp.ClauseText))
 			impEdits = append(impEdits, tsshim.TextEdit{Start: imp.Start, End: imp.End, Text: ""})
+		case "lucide-react":
+			if !imp.IsTypeOnly && len(imp.Named) > 0 && imp.DefaultName == "" && imp.NamespaceName == "" {
+				lucideImportsInfo = append(lucideImportsInfo, imp)
+				impEdits = append(impEdits, tsshim.TextEdit{Start: imp.Start, End: imp.End, Text: ""})
+			}
 		default:
 			if strings.HasPrefix(spec, "next/") {
 				if valueUsed == nil {
@@ -130,6 +136,7 @@ func CompileFileWithHooks(filename string, src string, externalHooks map[string]
 		code = tsshim.ApplyEdits(code, impEdits)
 		sf = tsshim.ParseFile(filename, code)
 	}
+	lucideIcons := resolveLucideImports(filename, lucideImportsInfo)
 
 	// Hygienically inline eligible same-file and cross-file custom hooks into component bodies
 	// so their built-in hooks fuse directly into the caller's Bitmask AOT frame (zero Compat bailout).
@@ -241,6 +248,7 @@ func CompileFileWithHooks(filename string, src string, externalHooks map[string]
 			propBits:     propBits,
 			nextPropBit:  len(propBits),
 			localVars:    collectLocalVarDecls(body),
+			lucideIcons:  lucideIcons,
 			nodeID:       &nodeCounter,
 			tmplID:       &tmplCounter,
 			file:         filename,
@@ -300,7 +308,7 @@ func CompileFileWithHooks(filename string, src string, externalHooks map[string]
 	usedTier2Blk := false
 	blkCounter := 0
 	if isJSXFile && !res.IsServer && strings.Contains(finalBody, "<") {
-		if t2Body, ok := lowerTier2CompatReturns(finalBody, &hoistedTemplates, &blkCounter); ok {
+		if t2Body, ok := lowerTier2CompatReturns(finalBody, &hoistedTemplates, &blkCounter, lucideIcons); ok {
 			finalBody = t2Body
 			usedTier2Blk = true
 		}
@@ -320,6 +328,7 @@ func CompileFileWithHooks(filename string, src string, externalHooks map[string]
 					if jNode == nil {
 						return false
 					}
+					jNode = foldLucideIconsInTree(jNode, lucideIcons)
 					start, end := tsshim.NodeSpan(postSF, n)
 					if start < 0 || end > len(finalBody) || start >= end {
 						return false
@@ -339,9 +348,9 @@ func CompileFileWithHooks(filename string, src string, externalHooks map[string]
 
 	res.Templates = len(hoistedTemplates)
 
-	// After all lowering passes, forward ONLY React imports that are still referenced
-	// in finalBody (e.g. inside custom hooks like useAuth() or compat components).
-	// Fully lowered Pure AOT components stay 100% zero-runtime with zero react-compat import.
+	// After all lowering passes, forward ONLY React/lucide-react imports that are still referenced
+	// in finalBody (e.g. inside custom hooks like useAuth(), compat components, or icon config maps).
+	// Fully lowered Pure AOT components stay 100% zero-runtime with zero react-compat or lucide-react import.
 	if usedCompatJSX && usedTier2Blk {
 		keptImports = append([]string{`import { createElement as _nnH, Fragment as _nnF, $blk } from "@native-next/react-compat";`}, keptImports...)
 	} else if usedCompatJSX {
@@ -349,8 +358,11 @@ func CompileFileWithHooks(filename string, src string, externalHooks map[string]
 	} else if usedTier2Blk {
 		keptImports = append([]string{`import { $blk } from "@native-next/react-compat";`}, keptImports...)
 	}
+	var stillUsed map[string]bool
+	if len(reactImportsInfo) > 0 || len(lucideImportsInfo) > 0 {
+		stillUsed = collectReferencedIdents(finalBody)
+	}
 	if len(reactImportsInfo) > 0 {
-		stillUsed := collectReferencedIdents(finalBody)
 		var reactImports []string
 		for _, imp := range reactImportsInfo {
 			if fwd := filterReactImport(imp, stillUsed); fwd != "" {
@@ -363,6 +375,13 @@ func CompileFileWithHooks(filename string, src string, externalHooks map[string]
 		}
 		if len(reactImports) > 0 {
 			keptImports = append(reactImports, keptImports...)
+		}
+	}
+	if len(lucideImportsInfo) > 0 {
+		for _, imp := range lucideImportsInfo {
+			if fwd := filterNamedImport(imp, stillUsed); fwd != "" {
+				keptImports = append(keptImports, fmt.Sprintf(`import %s from "lucide-react";`, fwd))
+			}
 		}
 	}
 

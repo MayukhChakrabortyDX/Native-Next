@@ -50,6 +50,7 @@ type lowerContext struct {
 	propUpdates   []bitUpdate       // DOM updaters triggered via `el.$u(propMask)`
 	bit           *bitState         // shared component-level bitmask state (nil or !enabled in legacy $f mode)
 	localVars     map[string]bool   // AST-declared local variables in enclosing scope (may hold string tags like `const Tag = "h2"`)
+	lucideIcons   map[string]*lucideIconDef // Tier 0 static lucide-react icon geometry map
 	nodeID       *int
 	tmplID       *int
 	isSub        bool
@@ -146,6 +147,7 @@ func normalizeJSXText(raw string) string {
 // emitRoot lowers a root JSX node into a hoisted <template> + DOM setup statements,
 // returning the JS expression producing the DOM node.
 func (c *lowerContext) emitRoot(n *jsxNode) string {
+	n = foldLucideIconsInTree(n, c.lucideIcons)
 	// Real Next.js App Router RootLayout wraps UI in <html><body>...</body></html>.
 	// Since <template> strips document-level tags, preserve <html>/<body> attributes on
 	// document.documentElement / document.body via applyDocAttrs and unwrap to body's children.
@@ -1826,6 +1828,7 @@ func (c *lowerContext) childContext() *lowerContext {
 		propMemoMasks: c.propMemoMasks,
 		bit:           c.bit,
 		localVars:     c.localVars,
+		lucideIcons:   c.lucideIcons,
 		nodeID:        c.nodeID,
 		tmplID:        c.tmplID,
 		isSub:         true,

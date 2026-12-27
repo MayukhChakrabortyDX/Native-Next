@@ -2205,13 +2205,134 @@ function _patchHoleSlot(slot, val) {
   }
 }
 
-function _applyBlkOp(el, op, arg, val, prev, slotHolder, idx) {
+function _blkEvInfo(el, k) {
+  let rawName = k.slice(2);
+  let isCap = false;
+  if (rawName.endsWith("Capture") && rawName.length > 7) {
+    isCap = true;
+    rawName = rawName.slice(0, -7);
+  }
+  const rawEv = rawName.toLowerCase();
+  const isNativeChange = el.tagName === "SELECT" || (el.tagName === "INPUT" && (el.type === "checkbox" || el.type === "radio" || el.type === "file"));
+  const ev = rawEv === "change" ? (isNativeChange ? "change" : "input") : rawEv === "doubleclick" ? "dblclick" : rawEv;
+  return [ev, isCap, isCap ? ev + ":capture" : ev];
+}
+
+function _applyBlkSpread(el, prev, next, isSVG) {
+  const op = prev && typeof prev === "object" ? prev : null;
+  const np = next && typeof next === "object" ? next : null;
+  if (op) {
+    for (const k in op) {
+      if (np && k in np) continue;
+      if (k === "children" || k === "key") continue;
+      if (k === "ref") { $ref(el, null); continue; }
+      if (k === "className") { el.removeAttribute("class"); continue; }
+      if (k === "htmlFor") { el.removeAttribute("for"); continue; }
+      if (k === "style") {
+        const os = op.style;
+        if (typeof os === "string") el.removeAttribute("style");
+        else if (os && typeof os === "object") {
+          for (const sk in os) {
+            if (sk.startsWith("--")) el.style.removeProperty(sk);
+            else el.style[sk] = "";
+          }
+        }
+        continue;
+      }
+      if (k.startsWith("on") && k.length > 2 && k[2] >= "A" && k[2] <= "Z") {
+        const [ev, isCap, evKey] = _blkEvInfo(el, k);
+        if (!isCap && _BUBBLING_EV[ev]) el["$$" + ev] = null;
+        else if (el.__nnEvs) el.__nnEvs[evKey] = null;
+        continue;
+      }
+      if (!isSVG && (k === "value" || k === "checked" || k === "selected")) {
+        el[k] = k === "value" ? "" : false;
+        continue;
+      }
+      el.removeAttribute(isSVG && k !== "viewBox" && k !== "preserveAspectRatio"
+        ? k.replace(/[A-Z]/g, (m) => "-" + m.toLowerCase())
+        : k);
+    }
+  }
+  if (np) {
+    for (const k in np) {
+      const nv = np[k];
+      const ov = op ? op[k] : undefined;
+      if (k === "children" || k === "key") continue;
+      if (k === "ref") { $ref(el, nv); continue; }
+      if (Object.is(ov, nv)) continue;
+      if (k === "style") {
+        if (typeof nv === "string") el.style.cssText = nv;
+        else if (nv && typeof nv === "object") {
+          if (ov && typeof ov === "object") {
+            for (const sk in ov) {
+              if (!(sk in nv)) {
+                if (sk.startsWith("--")) el.style.removeProperty(sk);
+                else el.style[sk] = "";
+              }
+            }
+          }
+          for (const sk in nv) {
+            const sv = nv[sk];
+            if (sv == null) {
+              if (sk.startsWith("--")) el.style.removeProperty(sk);
+              else el.style[sk] = "";
+            } else if (sk.startsWith("--")) {
+              el.style.setProperty(sk, String(sv));
+            } else {
+              el.style[sk] = (typeof sv === "number" && sv !== 0 && !UNITLESS_STYLES.test(sk)) ? sv + "px" : String(sv);
+            }
+          }
+        } else {
+          el.style.cssText = "";
+        }
+        continue;
+      }
+      if (k.startsWith("on") && k.length > 2 && k[2] >= "A" && k[2] <= "Z") {
+        const [ev, isCap, evKey] = _blkEvInfo(el, k);
+        if (!isCap && _BUBBLING_EV[ev]) {
+          el["$$" + ev] = typeof nv === "function" ? nv : null;
+        } else {
+          if (!el.__nnEvs) el.__nnEvs = Object.create(null);
+          if (!(evKey in el.__nnEvs)) {
+            el.addEventListener(ev, (e) => {
+              const fn = el.__nnEvs && el.__nnEvs[evKey];
+              if (typeof fn === "function") fn(e);
+            }, isCap);
+          }
+          el.__nnEvs[evKey] = typeof nv === "function" ? nv : null;
+        }
+        continue;
+      }
+      applyProp(el, k, nv, isSVG);
+    }
+  }
+}
+
+function _disposeBlkSpread(el, prev) {
+  if (!el || !prev || typeof prev !== "object") return;
+  for (const k in prev) {
+    if (k === "ref") $ref(el, null);
+    else if (k.startsWith("on") && k.length > 2 && k[2] >= "A" && k[2] <= "Z") {
+      const [ev, isCap, evKey] = _blkEvInfo(el, k);
+      if (!isCap && _BUBBLING_EV[ev]) el["$$" + ev] = null;
+      else if (el.__nnEvs) el.__nnEvs[evKey] = null;
+    }
+  }
+}
+
+function _applyBlkOp(el, op, arg, val, prev, slotHolder, idx, isSVG) {
   switch (op) {
     case 0: // OP_TEXT
       el.textContent = val == null || val === false ? "" : String(val);
       return;
     case 1: // OP_CLASS
-      el.className = val == null || val === false ? "" : String(val);
+      if (isSVG || el.namespaceURI === SVG_NS) {
+        if (val == null || val === false) el.removeAttribute("class");
+        else el.setAttribute("class", String(val));
+      } else {
+        el.className = val == null || val === false ? "" : String(val);
+      }
       return;
     case 2: // OP_ATTR
       if (val == null || val === false) el.removeAttribute(arg);
@@ -2308,6 +2429,12 @@ function _applyBlkOp(el, op, arg, val, prev, slotHolder, idx) {
       slotHolder[idx] = nextEntries;
       return;
     }
+    case 8: // OP_SPREAD
+      _applyBlkSpread(el, prev, val, isSVG || el.namespaceURI === SVG_NS);
+      return;
+    case 9: // OP_REF
+      $ref(el, val);
+      return;
   }
 }
 
@@ -2327,13 +2454,18 @@ function _disposeBlk(b) {
   }
   const ops = b.def.ops;
   for (let i = 0; i < ops.length; i += 3) {
-    if (ops[i + 1] === 4) {
+    const op = ops[i + 1];
+    if (op === 4) {
       const el = b.els[ops[i]];
       const arg = ops[i + 2];
       if (el) {
         if (_BUBBLING_EV[arg]) el["$$" + arg] = null;
         else if (el.__nnEvs) el.__nnEvs[arg] = null;
       }
+    } else if (op === 8) {
+      _disposeBlkSpread(b.els[ops[i]], b.prev[i / 3]);
+    } else if (op === 9) {
+      $ref(b.els[ops[i]], null);
     }
   }
 }
@@ -2363,7 +2495,7 @@ export function $blk(html, walks, ops, isSVG) {
       for (let k = 0; k < nSlots; k++) {
         const val = v[k];
         prev[k] = val;
-        _applyBlkOp(els[ops[k * 3]], ops[k * 3 + 1], ops[k * 3 + 2], val, undefined, slots, k);
+        _applyBlkOp(els[ops[k * 3]], ops[k * 3 + 1], ops[k * 3 + 2], val, undefined, slots, k, isSVG);
       }
       return { def, root, els, prev, slots };
     },
@@ -2378,7 +2510,7 @@ export function $blk(html, walks, ops, isSVG) {
         if (op === 6 || op === 7 || !Object.is(prev[k], nv)) {
           const ov = prev[k];
           prev[k] = nv;
-          _applyBlkOp(els[ops[k * 3]], op, ops[k * 3 + 2], nv, ov, slots, k);
+          _applyBlkOp(els[ops[k * 3]], op, ops[k * 3 + 2], nv, ov, slots, k, isSVG);
         }
       }
     },

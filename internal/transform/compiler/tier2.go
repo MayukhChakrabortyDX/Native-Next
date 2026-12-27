@@ -11,14 +11,16 @@ import (
 
 // Tier 2 Block AOT opcodes (matching react_compat.js $blk interpreter).
 const (
-	t2OpText  = 0
-	t2OpClass = 1
-	t2OpAttr  = 2
-	t2OpProp  = 3
-	t2OpEvent = 4
-	t2OpStyle = 5
-	t2OpHole  = 6
-	t2OpList  = 7
+	t2OpText   = 0
+	t2OpClass  = 1
+	t2OpAttr   = 2
+	t2OpProp   = 3
+	t2OpEvent  = 4
+	t2OpStyle  = 5
+	t2OpHole   = 6
+	t2OpList   = 7
+	t2OpSpread = 8
+	t2OpRef    = 9
 )
 
 type tier2Builder struct {
@@ -30,29 +32,64 @@ type tier2Builder struct {
 	aborted          bool
 	hoistedTemplates *[]string
 	blkID            *int
+	lucideIcons      map[string]*lucideIconDef
 }
 
-func isTier2SafeHTMLTag(tag string) bool {
+func isTier2SafeHTMLTag(tag string, inSVG bool) bool {
 	if tag == "" || isComponentTag(tag) {
 		return false
 	}
-	if tag == "svg" || tag == "math" || tag == "html" || tag == "body" || tag == "head" ||
+	if inSVG {
+		return tag == "svg" || isSVGChildTag(tag)
+	}
+	if tag == "math" || tag == "html" || tag == "body" || tag == "head" ||
 		tag == "title" || tag == "meta" || tag == "link" || tag == "script" || tag == "style" ||
-		tag == "form" || tag == "select" || tag == "option" ||
+		tag == "select" || tag == "option" ||
 		strings.Contains(tag, "-") || isSVGChildTag(tag) {
 		return false
 	}
 	return true
 }
 
-func countTier2StaticHTML(n *jsxNode) int {
-	if n == nil || n.isText || n.isExpr || n.isFragment || !isTier2SafeHTMLTag(n.tag) {
+func tier2AttrName(name string, inSVG bool) string {
+	if !inSVG {
+		return htmlAttrName(name)
+	}
+	switch name {
+	case "className":
+		return "class"
+	case "xlinkHref":
+		return "href"
+	case "viewBox", "preserveAspectRatio", "gradientUnits", "gradientTransform",
+		"patternUnits", "patternTransform", "clipPathUnits", "maskUnits", "filterUnits",
+		"stdDeviation", "baseFrequency", "numOctaves", "tableValues", "markerWidth",
+		"markerHeight", "refX", "refY", "spreadMethod", "startOffset", "textLength",
+		"lengthAdjust", "pathLength":
+		return name
+	}
+	// Convert camelCase SVG presentation attributes (strokeWidth -> stroke-width, etc.)
+	var b strings.Builder
+	for i := 0; i < len(name); i++ {
+		ch := name[i]
+		if ch >= 'A' && ch <= 'Z' {
+			b.WriteByte('-')
+			b.WriteByte(ch + ('a' - 'A'))
+		} else {
+			b.WriteByte(ch)
+		}
+	}
+	return b.String()
+}
+
+func countTier2StaticHTML(n *jsxNode, inSVG bool) int {
+	if n == nil || n.isText || n.isExpr || n.isFragment || !isTier2SafeHTMLTag(n.tag, inSVG) {
 		return 0
 	}
+	childSVG := inSVG || n.tag == "svg"
 	cnt := 1
 	for _, ch := range n.children {
-		if !ch.isText && !ch.isExpr && !ch.isFragment && isTier2SafeHTMLTag(ch.tag) {
-			cnt += countTier2StaticHTML(ch)
+		if !ch.isText && !ch.isExpr && !ch.isFragment && isTier2SafeHTMLTag(ch.tag, childSVG) {
+			cnt += countTier2StaticHTML(ch, childSVG)
 		}
 	}
 	return cnt
@@ -119,24 +156,27 @@ func (tb *tier2Builder) addOp(elIdx, op int, argJS, valExpr string) {
 
 // buildTier2Block compiles a Compat component's root HTML JSX node into a hoisted
 // `const _blk$N = $blk(html, walks, ops);` descriptor and returns `_blk$N([vals...])`.
-func buildTier2Block(n *jsxNode, hoistedTemplates *[]string, blkID *int) (string, bool) {
-	id, vals, ok := buildTier2BlockParts(n, hoistedTemplates, blkID, 2)
+// minTags=1 is safe because buildTier2BlockParts requires at least 1 dynamic op (len(tb.vals) > 0).
+func buildTier2Block(n *jsxNode, hoistedTemplates *[]string, blkID *int, lucideIcons map[string]*lucideIconDef) (string, bool) {
+	id, vals, ok := buildTier2BlockParts(n, hoistedTemplates, blkID, 1, lucideIcons)
 	if !ok {
 		return "", false
 	}
 	return fmt.Sprintf("%s([%s])", id, strings.Join(vals, ", ")), true
 }
 
-func buildTier2BlockParts(n *jsxNode, hoistedTemplates *[]string, blkID *int, minTags int) (string, []string, bool) {
-	if n == nil || !isTier2SafeHTMLTag(n.tag) || countTier2StaticHTML(n) < minTags {
+func buildTier2BlockParts(n *jsxNode, hoistedTemplates *[]string, blkID *int, minTags int, lucideIcons map[string]*lucideIconDef) (string, []string, bool) {
+	n = foldLucideIconsInTree(n, lucideIcons)
+	if n == nil || !isTier2SafeHTMLTag(n.tag, false) || countTier2StaticHTML(n, false) < minTags {
 		return "", nil, false
 	}
 	tb := &tier2Builder{
 		nextEl:           1,
 		hoistedTemplates: hoistedTemplates,
 		blkID:            blkID,
+		lucideIcons:      lucideIcons,
 	}
-	tb.emitElem(n, 0)
+	tb.emitElem(n, 0, false)
 	if tb.aborted || len(tb.vals) == 0 {
 		return "", nil, false
 	}
@@ -166,7 +206,11 @@ func (tb *tier2Builder) tryEmitListChild(n *jsxNode, elIdx int) bool {
 		return false
 	}
 	rowNode, _, ok := parseJSX(mc.BodyText)
-	if !ok || rowNode == nil || !isTier2SafeHTMLTag(rowNode.tag) {
+	if !ok || rowNode == nil {
+		return false
+	}
+	rowNode = foldLucideIconsInTree(rowNode, tb.lucideIcons)
+	if !isTier2SafeHTMLTag(rowNode.tag, false) {
 		return false
 	}
 	// Require an explicit `key={...}` prop for sound keyed LIS reconciliation.
@@ -180,7 +224,7 @@ func (tb *tier2Builder) tryEmitListChild(n *jsxNode, elIdx int) bool {
 	if keyExpr == "" {
 		return false
 	}
-	rowBlkID, rowVals, ok := buildTier2BlockParts(rowNode, tb.hoistedTemplates, tb.blkID, 1)
+	rowBlkID, rowVals, ok := buildTier2BlockParts(rowNode, tb.hoistedTemplates, tb.blkID, 1, tb.lucideIcons)
 	if !ok {
 		return false
 	}
@@ -194,32 +238,58 @@ func (tb *tier2Builder) tryEmitListChild(n *jsxNode, elIdx int) bool {
 	return true
 }
 
-func (tb *tier2Builder) emitElem(n *jsxNode, elIdx int) {
+func (tb *tier2Builder) emitElem(n *jsxNode, elIdx int, inSVG bool) {
 	if tb.aborted {
 		return
 	}
-	if !isTier2SafeHTMLTag(n.tag) {
+	if !isTier2SafeHTMLTag(n.tag, inSVG) {
 		tb.aborted = true
 		return
 	}
+	curSVG := inSVG || n.tag == "svg"
 	tb.htmlBuf.WriteByte('<')
 	tb.htmlBuf.WriteString(n.tag)
 
 	var dynAttrs []jsxAttr
+	seenSpread := false
 	for _, a := range n.attrs {
 		if a.name == "key" {
 			continue
 		}
-		if a.isSpread || a.name == "ref" || a.name == "dangerouslySetInnerHTML" || a.name == "action" || a.name == "formAction" {
+		if a.name == "dangerouslySetInnerHTML" || a.name == "action" || a.name == "formAction" {
 			tb.aborted = true
 			return
 		}
+		if a.isSpread {
+			seenSpread = true
+			dynAttrs = append(dynAttrs, a)
+			continue
+		}
+		if a.name == "ref" {
+			if !a.isExpr {
+				tb.aborted = true
+				return
+			}
+			dynAttrs = append(dynAttrs, a)
+			continue
+		}
+		if seenSpread {
+			// Preserve React's left-to-right prop precedence when attributes follow `{...spread}`.
+			if a.isBool {
+				dynAttrs = append(dynAttrs, jsxAttr{name: a.name, isExpr: true, expr: "true"})
+			} else if !a.isExpr {
+				dynAttrs = append(dynAttrs, jsxAttr{name: a.name, isExpr: true, expr: strconv.Quote(a.value)})
+			} else {
+				dynAttrs = append(dynAttrs, a)
+			}
+			continue
+		}
 		if a.isBool {
 			tb.htmlBuf.WriteByte(' ')
-			tb.htmlBuf.WriteString(htmlAttrName(a.name))
+			tb.htmlBuf.WriteString(tier2AttrName(a.name, curSVG))
 		} else if !a.isExpr {
 			tb.htmlBuf.WriteByte(' ')
-			tb.htmlBuf.WriteString(htmlAttrName(a.name))
+			tb.htmlBuf.WriteString(tier2AttrName(a.name, curSVG))
 			tb.htmlBuf.WriteString(`="`)
 			tb.htmlBuf.WriteString(html.EscapeString(a.value))
 			tb.htmlBuf.WriteByte('"')
@@ -229,7 +299,11 @@ func (tb *tier2Builder) emitElem(n *jsxNode, elIdx int) {
 	}
 
 	for _, a := range dynAttrs {
-		if a.name == "className" || a.name == "class" {
+		if a.isSpread {
+			tb.addOp(elIdx, t2OpSpread, "0", a.expr)
+		} else if a.name == "ref" {
+			tb.addOp(elIdx, t2OpRef, "0", a.expr)
+		} else if a.name == "className" || a.name == "class" {
 			tb.addOp(elIdx, t2OpClass, "0", a.expr)
 		} else if a.name == "style" {
 			tb.addOp(elIdx, t2OpStyle, "0", a.expr)
@@ -255,21 +329,21 @@ func (tb *tier2Builder) emitElem(n *jsxNode, elIdx int) {
 				}
 			}
 			tb.addOp(elIdx, t2OpEvent, strconv.Quote(rawEv), a.expr)
-		} else if isTier2BoolProp(a.name) {
+		} else if !curSVG && isTier2BoolProp(a.name) {
 			tb.addOp(elIdx, t2OpProp, strconv.Quote(a.name), a.expr)
 		} else {
-			tb.addOp(elIdx, t2OpAttr, strconv.Quote(htmlAttrName(a.name)), a.expr)
+			tb.addOp(elIdx, t2OpAttr, strconv.Quote(tier2AttrName(a.name, curSVG)), a.expr)
 		}
 	}
 
-	if isVoidTag(n.tag) {
+	if !curSVG && isVoidTag(n.tag) {
 		tb.htmlBuf.WriteByte('>')
 		return
 	}
 	tb.htmlBuf.WriteByte('>')
 
 	// Fast path 1: Sole-child keyed `.map()` -> opaque OP_LIST + $reconcile LIS (zero _nnH / morphDOM!).
-	if tb.tryEmitListChild(n, elIdx) {
+	if !curSVG && tb.tryEmitListChild(n, elIdx) {
 		tb.htmlBuf.WriteString("</")
 		tb.htmlBuf.WriteString(n.tag)
 		tb.htmlBuf.WriteByte('>')
@@ -300,7 +374,7 @@ func (tb *tier2Builder) emitElem(n *jsxNode, elIdx int) {
 			domPos++
 			continue
 		}
-		if !ch.isExpr && !ch.isFragment && isTier2SafeHTMLTag(ch.tag) {
+		if !ch.isExpr && !ch.isFragment && isTier2SafeHTMLTag(ch.tag, curSVG) {
 			childIdx := tb.nextEl
 			tb.nextEl++
 			if elemCount == 0 {
@@ -313,7 +387,7 @@ func (tb *tier2Builder) emitElem(n *jsxNode, elIdx int) {
 			prevDomPos = domPos
 			elemCount++
 			domPos++
-			tb.emitElem(ch, childIdx)
+			tb.emitElem(ch, childIdx, curSVG)
 			if tb.aborted {
 				return
 			}
@@ -356,7 +430,7 @@ func (tb *tier2Builder) emitElem(n *jsxNode, elIdx int) {
 
 // lowerTier2CompatReturns compiles direct `return <JSX>` expressions of Compat-bailed
 // PascalCase components into hoisted Tier 2 `$blk(...)` descriptors before general `_nnH` lowering.
-func lowerTier2CompatReturns(src string, hoistedTemplates *[]string, blkID *int) (string, bool) {
+func lowerTier2CompatReturns(src string, hoistedTemplates *[]string, blkID *int, lucideIcons map[string]*lucideIconDef) (string, bool) {
 	sf := tsshim.ParseFile("t2.tsx", src)
 	if sf == nil {
 		return src, false
@@ -403,7 +477,7 @@ func lowerTier2CompatReturns(src string, hoistedTemplates *[]string, blkID *int)
 				if jNode == nil {
 					return
 				}
-				if callCode, ok := buildTier2Block(jNode, hoistedTemplates, blkID); ok {
+				if callCode, ok := buildTier2Block(jNode, hoistedTemplates, blkID, lucideIcons); ok {
 					s, e := tsshim.NodeSpan(bsf, expr)
 					if s >= len(prefix) && e <= len(prefix)+len(body) && s < e {
 						edits = append(edits, tsshim.TextEdit{
